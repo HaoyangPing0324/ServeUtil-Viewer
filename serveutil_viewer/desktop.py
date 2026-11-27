@@ -79,7 +79,7 @@ def _desktop(path, verify):
     webview.settings["ALLOW_DOWNLOADS"] = True
     with tempfile.TemporaryDirectory(prefix="serveutil-viewer-") as tmp:
         document = Path(tmp) / "report.html"
-        render(path, document)
+        render(path, document, standalone=False)
         with viewer_server(document) as url:
             window = webview.create_window("ServeUtil Viewer", url=url, width=1340, height=860)
             window.events.before_show += _configure_qt_downloads
@@ -111,7 +111,7 @@ def view(path=None, desktop=False, verify=False):
         return _desktop(path, verify)
     with tempfile.TemporaryDirectory(prefix="serveutil-viewer-") as tmp:
         document = Path(tmp) / "report.html"
-        render(path, document)
+        render(path, document, standalone=False)
         with viewer_server(document) as url:
             print(f"ServeUtil viewer: {url} (Ctrl+C to close)", flush=True)
             webbrowser.open(url)

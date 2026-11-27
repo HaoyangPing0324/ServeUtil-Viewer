@@ -6,7 +6,8 @@ let originals = JSON.parse(document.getElementById("raw-sources").textContent);
 let profilerOutputs = [];
 const outputPicker = document.getElementById("profilerOutputs");
 const saveOriginal = document.getElementById("saveOriginal");
-const offlineReport = location.protocol === "file:";
+const embeddedRuntime = document.getElementById("offline-runtime");
+let offlineReport = location.protocol === "file:" && !embeddedRuntime;
 if (offlineReport) {
   document.querySelector(".reportActions").prepend(nativeSources.parentElement, saveOriginal);
 }
@@ -221,7 +222,7 @@ async function openNative(preferredRank = true) {
     ? "Independent clocks. Cross-worker time differences require clock calibration."
     : "";
   let base;
-  if (location.protocol !== "file:") {
+  if (!embeddedRuntime && location.protocol !== "file:") {
     const local = new URL("perfetto/", location.href);
     try {
       const response = await fetch(new URL("manifest.json", local));
@@ -235,7 +236,7 @@ async function openNative(preferredRank = true) {
     }
   }
   if (generation !== nativeGeneration) return;
-  if (!base) {
+  if (!base && !embeddedRuntime) {
     if (report) {
       closeNative();
       document.getElementById("summary").textContent += " · Open with serveutil view to use the complete timeline.";
@@ -258,9 +259,18 @@ async function openNative(preferredRank = true) {
   frame.addEventListener("load", () => {
     if (frame.contentDocument) enableTraceDrop(frame.contentDocument);
   });
-  frame.src = base.href + "#!/?mode=embedded&enablePlugins=org.serveutil.Inference";
+  if (embeddedRuntime) {
+    frame.addEventListener("load", () => {
+      startPackagedTimeline(frame, src, generation).catch(err => offlineTimelineFailed(generation, err.message));
+    }, {once:true});
+    frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><base href="about:srcdoc">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src blob: 'wasm-unsafe-eval'; worker-src blob:; connect-src blob: data:; style-src blob: 'unsafe-inline'; img-src blob: data:; font-src blob:; frame-src blob:"></head><body></body></html>`;
+  } else {
+    frame.src = base.href + "#!/?mode=embedded&enablePlugins=org.serveutil.Inference";
+  }
   document.getElementById("nativeFrame").append(frame);
   nativeFrame = frame;
+  if (embeddedRuntime) return;
   nativeOrigin = base.origin;
   pendingSource = src ? { src, generation } : undefined;
   const deadline = Date.now() + 90000;
@@ -279,6 +289,7 @@ async function openNative(preferredRank = true) {
     frame.contentWindow.postMessage("PING", nativeOrigin);
   }, 200);
 }
+
 function closeNative() {
   ++nativeGeneration;
   pendingSource = undefined;

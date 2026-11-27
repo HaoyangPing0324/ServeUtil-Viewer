@@ -338,6 +338,8 @@ body.dragging main { outline: 2px dashed #0a817e; outline-offset: -6px; }
 .full-trace .chart {overflow:hidden}
 .full-trace .chartHead {display:none}
 body.full-trace.empty .welcome {display:none}
+.offline-fallback.empty main > .title {display:flex}
+.offline-fallback.empty .welcome {display:none}
 body.full-trace.empty main .chart {display:block}
 #nativePanel:not([hidden]) {display:flex;flex-direction:column;height:clamp(520px,78vh,1000px);background:#fff}
 .nativeTools {display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;padding:.65rem 1rem;border-bottom:1px solid #dce4e9}

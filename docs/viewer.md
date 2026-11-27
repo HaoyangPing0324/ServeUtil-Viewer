@@ -24,7 +24,9 @@
 
 多 rank 采集可在 **通信路径** 中跟踪配对的端点，定位集合通信和 PD 传输。跨机时差取决于时钟校准，独立时钟保留各 worker 内部的时序。
 
-没有原始附件的报告仅能展示报告中已有的轨道。完整时间线在 HTTP(S) 下运行，`serveutil view` 和桌面端均使用本机回环服务。双击单个 HTML 文件可打开离线摘要。
+运行 `serveutil report CAPTURE -o capture.html`，然后用 Chrome 或 Firefox 直接打开生成的 HTML。文件包含原始附件和时间线引擎，引擎约占 18 MiB。断网时也可以展开嵌套轨道、拖选时间区间、按 **F** 放大选区，并在 **SQL** 中查询原始记录。如果浏览器无法启动引擎，仍可点击 **保存原始文件**。早期版本导出的 HTML 可以在网页版或桌面版中导入。
+
+在离线报告中，**Convert trace → Convert to .json** 可下载原始 Chrome JSON；gzip 输入会自动解压。对于 `.pftrace`、`.perfetto-trace` 和 `.proto` 二进制记录，在生成报告的机器上将 Perfetto 的 `traceconv` 加入 `PATH`，再导出 HTML。ServeUtil 会为每份二进制记录附上转换结果，支持 gzip 输入，收件人可直接离线下载。要转换合并后的多 rank 归档或导出其他格式，可先保存原始记录，再运行原生转换工具。[Perfetto 格式转换文档](https://perfetto.dev/docs/quickstart/traceconv)
 
 ## 导出
 

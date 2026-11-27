@@ -1771,6 +1771,7 @@ async function openEmbeddedSources(sources) {
   const folder = sources.every(item => item.kind === "folder");
   const files = await Promise.all(sources.map(async item => {
     const file = new File([await originalBlob(item)], item.name);
+    if (embeddedRuntime && item.chromeJson) preparedDownloads.set(file, item.chromeJson);
     if (folder) Object.defineProperty(file, "webkitRelativePath", {value:"capture/"+item.relative_path});
     return file;
   }));

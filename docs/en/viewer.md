@@ -24,7 +24,9 @@ Expand **Resource measurements** for available HBM, NVLink, PCIe and network ban
 
 For multi-rank captures, **Communication paths** associates matching endpoints and can focus a collective or a PD transfer. Cross-host timing requires calibrated clocks. Captures with independent clocks retain worker-local timing.
 
-A report without original attachments can display only the tracks it contains. The full component requires HTTP(S), including the private loopback server used by `serveutil view` and the desktop application. Double-clicking a standalone HTML report opens its offline summary.
+Export a standalone report with `serveutil report CAPTURE -o capture.html` and open it directly in Chrome or Firefox. The file includes the original attachments and about 18 MiB for the timeline engine. Offline, you can inspect nested tracks, drag across a time range, press **F** to zoom to it, and query the recording with **SQL**. Browsers that cannot start the engine still offer **Save original**. For older HTML exports, import the file in the web or desktop viewer.
+
+In a standalone report, **Convert trace → Convert to .json** downloads the original Chrome JSON, decompressing it if necessary. For embedded `.pftrace`, `.perfetto-trace` and `.proto` recordings, install Perfetto’s `traceconv` on the report generator’s `PATH` before exporting. ServeUtil then includes the converter’s JSON alongside each binary recording, including gzip inputs. The recipient can download it offline. For a merged multi-rank archive or another output format, use **Save original** and run the native converter. [Perfetto trace conversion guide](https://perfetto.dev/docs/quickstart/traceconv)
 
 ## Export for another tool
 

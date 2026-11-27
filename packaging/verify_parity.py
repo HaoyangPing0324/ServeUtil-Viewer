@@ -151,7 +151,8 @@ def check_members(capture, exported, side_files=()):
 
 
 def inspect(browser, url, path, stock, exported=None):
-    page = browser.new_page()
+    offline = url.startswith("file:")
+    page = browser.new_page(offline=offline)
     try:
         page.goto(url)
         if stock:
@@ -159,12 +160,13 @@ def inspect(browser, url, path, stock, exported=None):
             page.wait_for_function("window.app?.trace && !app.isLoadingTrace", timeout=120000)
             frame = page.main_frame
         else:
-            page.locator("#captureFolder" if path.is_dir() else "#file").set_input_files(path)
+            if not offline:
+                page.locator("#captureFolder" if path.is_dir() else "#file").set_input_files(path)
             page.wait_for_function(
                 "document.querySelector('#nativeFrame iframe')?.contentWindow.serveutilTimeline",
                 timeout=120000,
             )
-            frame = next(frame for frame in page.frames if "/perfetto/" in frame.url)
+            frame = page.locator("#nativeFrame iframe").element_handle().content_frame()
             if exported is not None:
                 with page.expect_download(timeout=120000) as download:
                     page.locator("#saveOriginal").click()
@@ -178,7 +180,7 @@ def inspect(browser, url, path, stock, exported=None):
         page.close()
 
 
-def verify(paths, directory):
+def verify(paths, directory, offline=False):
     with TemporaryDirectory() as tmp, ZipFile(ROOT / "serveutil_viewer/vendor/perfetto-ui.zip") as archive:
         archive.extractall(tmp)
         with site(tmp) as upstream, site(directory) as viewer, sync_playwright() as pw:
@@ -186,7 +188,13 @@ def verify(paths, directory):
             for path in paths:
                 with TemporaryDirectory() as saved:
                     exported = Path(saved) / "original-trace" if path.is_dir() else None
-                    adapted = inspect(browser, viewer, path, stock=False, exported=exported)
+                    report_url = viewer
+                    if offline:
+                        from serveutil_viewer.report import render
+                        report = Path(saved) / "capture.html"
+                        render(path, report)
+                        report_url = report.as_uri()
+                    adapted = inspect(browser, report_url, path, stock=False, exported=exported)
                     original_path = exported or path
                     original = inspect(browser, upstream, original_path, stock=True)
                     with original_path.open("rb") as source:
@@ -210,5 +218,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("traces", type=Path, nargs="+")
     parser.add_argument("--site", type=Path, default=ROOT / "dist/site")
+    parser.add_argument("--offline", action="store_true", help="Open the exported HTML with browser networking disabled")
     args = parser.parse_args()
-    verify(args.traces, args.site)
+    verify(args.traces, args.site, args.offline)

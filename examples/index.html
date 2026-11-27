@@ -339,6 +339,8 @@ body.dragging main { outline: 2px dashed #0a817e; outline-offset: -6px; }
 .full-trace .chart {overflow:hidden}
 .full-trace .chartHead {display:none}
 body.full-trace.empty .welcome {display:none}
+.offline-fallback.empty main > .title {display:flex}
+.offline-fallback.empty .welcome {display:none}
 body.full-trace.empty main .chart {display:block}
 #nativePanel:not([hidden]) {display:flex;flex-direction:column;height:clamp(520px,78vh,1000px);background:#fff}
 .nativeTools {display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;padding:.65rem 1rem;border-bottom:1px solid #dce4e9}
@@ -447,6 +449,9 @@ details.su-display {margin:0;padding:0;border:0;overflow:visible}
 <script>// Translate viewer controls while retaining original trace names, payloads and IDs.
 const languageToggle = document.getElementById("viewerLanguage");
 const uiChinese = {
+  "Convert trace":"转换 trace",
+  "Save the original recording and convert it with Perfetto traceconv. To include a binary trace’s JSON download in this HTML, install traceconv on the report generator’s PATH and export the report again.":"可保存原始记录后用 Perfetto traceconv 转换。若要在此 HTML 中直接下载二进制 trace 对应的 JSON，请在生成报告的机器上将 traceconv 加入 PATH，然后重新导出报告。",
+  "Open this report in Chrome or Firefox for the complete timeline.":"请用 Chrome 或 Firefox 打开此报告，查看完整时间线。",
   "Unavailable trace":"未取得的 trace", "Native export is pending":"原生 trace 尚未导出完成",
   "Download profiler output":"下载 profiler 导出文件",
   "Explore a measured inference capture":"打开实测推理样例", "Report tracks":"报告轨道",
@@ -582,7 +587,8 @@ let originals = JSON.parse(document.getElementById("raw-sources").textContent);
 let profilerOutputs = [];
 const outputPicker = document.getElementById("profilerOutputs");
 const saveOriginal = document.getElementById("saveOriginal");
-const offlineReport = location.protocol === "file:";
+const embeddedRuntime = document.getElementById("offline-runtime");
+let offlineReport = location.protocol === "file:" && !embeddedRuntime;
 if (offlineReport) {
   document.querySelector(".reportActions").prepend(nativeSources.parentElement, saveOriginal);
 }
@@ -797,7 +803,7 @@ async function openNative(preferredRank = true) {
     ? "Independent clocks. Cross-worker time differences require clock calibration."
     : "";
   let base;
-  if (location.protocol !== "file:") {
+  if (!embeddedRuntime && location.protocol !== "file:") {
     const local = new URL("perfetto/", location.href);
     try {
       const response = await fetch(new URL("manifest.json", local));
@@ -811,7 +817,7 @@ async function openNative(preferredRank = true) {
     }
   }
   if (generation !== nativeGeneration) return;
-  if (!base) {
+  if (!base && !embeddedRuntime) {
     if (report) {
       closeNative();
       document.getElementById("summary").textContent += " · Open with serveutil view to use the complete timeline.";
@@ -834,9 +840,18 @@ async function openNative(preferredRank = true) {
   frame.addEventListener("load", () => {
     if (frame.contentDocument) enableTraceDrop(frame.contentDocument);
   });
-  frame.src = base.href + "#!/?mode=embedded&enablePlugins=org.serveutil.Inference";
+  if (embeddedRuntime) {
+    frame.addEventListener("load", () => {
+      startPackagedTimeline(frame, src, generation).catch(err => offlineTimelineFailed(generation, err.message));
+    }, {once:true});
+    frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><base href="about:srcdoc">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src blob: 'wasm-unsafe-eval'; worker-src blob:; connect-src blob: data:; style-src blob: 'unsafe-inline'; img-src blob: data:; font-src blob:; frame-src blob:"></head><body></body></html>`;
+  } else {
+    frame.src = base.href + "#!/?mode=embedded&enablePlugins=org.serveutil.Inference";
+  }
   document.getElementById("nativeFrame").append(frame);
   nativeFrame = frame;
+  if (embeddedRuntime) return;
   nativeOrigin = base.origin;
   pendingSource = src ? { src, generation } : undefined;
   const deadline = Date.now() + 90000;
@@ -855,6 +870,7 @@ async function openNative(preferredRank = true) {
     frame.contentWindow.postMessage("PING", nativeOrigin);
   }, 200);
 }
+
 function closeNative() {
   ++nativeGeneration;
   pendingSource = undefined;
@@ -4359,6 +4375,7 @@ async function openEmbeddedSources(sources) {
   const folder = sources.every(item => item.kind === "folder");
   const files = await Promise.all(sources.map(async item => {
     const file = new File([await originalBlob(item)], item.name);
+    if (embeddedRuntime && item.chromeJson) preparedDownloads.set(file, item.chromeJson);
     if (folder) Object.defineProperty(file, "webkitRelativePath", {value:"capture/"+item.relative_path});
     return file;
   }));

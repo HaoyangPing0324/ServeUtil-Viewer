@@ -4,6 +4,8 @@ import argparse
 import functools
 import gzip
 import json
+import shutil
+import subprocess
 import tarfile
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -732,7 +734,7 @@ def verify_unified_workspace(page):
 
     # A custom native workspace can contain just one pinned track. Display
     # filters must keep its tree and the original workspace independently editable.
-    native = next(f for f in page.frames if "/perfetto/" in f.url)
+    native = page.locator("#nativeFrame iframe").element_handle().content_frame()
     native.evaluate("""() => {
         const t = app.trace, original = t.currentWorkspace;
         const custom = t.workspaces.createEmptyWorkspace('One worker');
@@ -758,6 +760,64 @@ def verify_unified_workspace(page):
     }""")
     native.evaluate("app.trace.workspaces.switchWorkspace(workspaceAudit.original)")
     controls.get_by_label("Resource measurements", exact=True).wait_for()
+
+
+def verify_offline_report(browser, site):
+    with TemporaryDirectory() as directory:
+        document = Path(directory) / "capture.html"
+        render(Path(site) / "inference-example.html", document)
+        context = browser.new_context(offline=True, viewport={"width": 1400, "height": 900})
+        try:
+            page = context.new_page()
+            network = []
+            page.on("request", lambda request: network.append(request.url)
+                    if request.url.startswith(("http:", "https:", "ws:", "wss:")) else None)
+            page.goto(document.as_uri())
+            verify_unified_workspace(page)
+            assert not network, network
+        finally:
+            context.close()
+
+
+def verify_offline_downloads(browser, directory, sources):
+    """Exercise the menu, then compare downloaded bytes or native conversion results."""
+    for source in sources:
+        document = directory / "download.html"
+        render(source, document)
+        context = browser.new_context(offline=True)
+        try:
+            page = context.new_page()
+            page.goto(document.as_uri())
+            page.wait_for_function("document.querySelector('#nativeFrame iframe')?.contentWindow.serveutilTimeline",
+                                   timeout=90000)
+            frame = page.frame_locator("#nativeFrame iframe")
+            frame.get_by_title("Show sidebar", exact=True).click()
+            frame.get_by_text("Convert trace", exact=True).click()
+            convert = frame.get_by_role("button", name="Convert to .json")
+            is_binary = ".pftrace" in source.suffixes
+            if is_binary and not shutil.which("traceconv"):
+                convert.click()
+                frame.get_by_text("Save the original recording", exact=False).wait_for()
+                frame.get_by_role("button", name="OK", exact=True).click()
+                continue
+            with page.expect_download() as download:
+                convert.click()
+            assert download.value.suggested_filename == "trace.json"
+            actual = download.value.path().read_bytes()
+            if is_binary:
+                reference = directory / "reference.json"
+                subprocess.run(["traceconv", "json", str(source), str(reference)], check=True)
+                expected, received = json.loads(reference.read_bytes()), json.loads(actual)
+                for result in (expected, received):
+                    stats = result["metadata"]["trace_processor_stats"]
+                    for timer in ("guess_trace_type_duration_ns", "parse_trace_duration_ns"):
+                        stats.pop(timer, None)
+                assert received == expected
+            else:
+                raw = source.read_bytes()
+                assert actual == (gzip.decompress(raw) if source.suffix == ".gz" else raw)
+        finally:
+            context.close()
 
 
 def verify(site):
@@ -812,6 +872,15 @@ def verify(site):
                 page.locator("#examples a").click()
                 verify_unified_workspace(page)
                 verify_native_open_trace(page)
+                verify_offline_report(browser, site)
+                with TemporaryDirectory() as tmp:
+                    folder = Path(tmp)
+                    binary = folder / "binary.pftrace"
+                    binary.write_bytes(BINARY_TRACE)
+                    compressed = folder / "trace.json.gz"
+                    fixture = Path(__file__).resolve().parents[1] / "examples" / "decode.synthetic.json"
+                    compressed.write_bytes(gzip.compress(fixture.read_bytes(), mtime=0))
+                    verify_offline_downloads(browser, folder, [binary, compressed])
                 page.goto(root + "h20-allreduce.html")
                 page.get_by_role("button", name="Rank 0 · all_reduce", exact=False).first.click()
                 assert "Logical bytes" in page.locator("#details").inner_text()

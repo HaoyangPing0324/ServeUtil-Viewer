@@ -1,6 +1,9 @@
 // Translate viewer controls while retaining original trace names, payloads and IDs.
 const languageToggle = document.getElementById("viewerLanguage");
 const uiChinese = {
+  "Convert trace":"转换 trace",
+  "Save the original recording and convert it with Perfetto traceconv. To include a binary trace’s JSON download in this HTML, install traceconv on the report generator’s PATH and export the report again.":"可保存原始记录后用 Perfetto traceconv 转换。若要在此 HTML 中直接下载二进制 trace 对应的 JSON，请在生成报告的机器上将 traceconv 加入 PATH，然后重新导出报告。",
+  "Open this report in Chrome or Firefox for the complete timeline.":"请用 Chrome 或 Firefox 打开此报告，查看完整时间线。",
   "Unavailable trace":"未取得的 trace", "Native export is pending":"原生 trace 尚未导出完成",
   "Download profiler output":"下载 profiler 导出文件",
   "Explore a measured inference capture":"打开实测推理样例", "Report tracks":"报告轨道",

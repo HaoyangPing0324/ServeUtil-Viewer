@@ -39,7 +39,7 @@ def _portable_data(path):
     return None
 
 
-def render(path=None, destination=None, *, analyze=None):
+def render(path=None, destination=None, *, analyze=None, standalone=None):
     """Build a shareable HTML file from a capture, metrics report or original trace."""
     from . import originals
 
@@ -111,10 +111,10 @@ def render(path=None, destination=None, *, analyze=None):
         and Path(destination).resolve() == Path(path).resolve()
     ):
         raise ValueError("choose an HTML output separate from the input")
-    return render_data(data, destination, raw_sources=raw_sources)
+    return render_data(data, destination, raw_sources=raw_sources, standalone=standalone)
 
 
-def render_data(data, destination=None, *, raw_sources=()):
+def render_data(data, destination=None, *, raw_sources=(), standalone=None):
     root = files("serveutil_viewer").joinpath("ui")
     template = root.joinpath("index.html").read_text(encoding="utf-8")
     icon = base64.b64encode(root.joinpath("icon.png").read_bytes()).decode("ascii")
@@ -137,6 +137,12 @@ def render_data(data, destination=None, *, raw_sources=()):
     )
     template = template.replace("/* TRANSLATIONS */", root.joinpath("language.js").read_text(encoding="utf-8"))
     template = template.replace("/* NAVIGATION */", root.joinpath("navigation.js").read_text(encoding="utf-8"))
+    if standalone is None:
+        standalone = destination is not None
+    if standalone:
+        from .offline import prepare_conversions
+
+        raw_sources = prepare_conversions(raw_sources)
     raw_json = json.dumps(
         raw_sources, ensure_ascii=False, separators=(",", ":")
     ).replace("<", "\\u003c")
@@ -153,6 +159,12 @@ def render_data(data, destination=None, *, raw_sources=()):
             }
         )
     html = template.replace("<!-- DATA -->", payload)
+    if standalone:
+        from .offline import runtime_json
+
+        runtime = '<script type="application/json" id="offline-runtime">' + runtime_json() + '</script>'
+        loader = root.joinpath("offline.js").read_text(encoding="utf-8")
+        html = html.replace("</head>", runtime + "<script>" + loader + "</script></head>", 1)
     if destination is not None:
         destination = Path(destination)
         if destination.suffix.lower() != ".html":
