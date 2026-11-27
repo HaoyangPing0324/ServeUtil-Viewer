@@ -585,6 +585,35 @@ def verify_unified_workspace(page):
     frame.locator(".pf-track__canvas").first.wait_for()
     sidebar.get_by_title("Hide sidebar", exact=True).click()
 
+    # A custom native workspace can contain just one pinned track. Display
+    # filters must keep its tree and the original workspace independently editable.
+    native = next(f for f in page.frames if "/perfetto/" in f.url)
+    native.evaluate("""() => {
+        const t = app.trace, original = t.currentWorkspace;
+        const custom = t.workspaces.createEmptyWorkspace('One worker');
+        const node = original.flatTracks.find(n => n.uri && !n.uri.startsWith('serveutil/')).clone();
+        custom.addChildLast(node);
+        node.pin();
+        window.workspaceAudit = {original, custom, node, roots: original.children.map(n => n.id)};
+        t.workspaces.switchWorkspace(custom);
+    }""")
+    controls.locator("summary").click()
+    controls.get_by_label("Resource measurements", exact=True).wait_for(state="detached")
+    group.check()
+    assert native.evaluate("""() => {
+        const {original, custom, node, roots} = workspaceAudit;
+        return original.children.map(n => n.id).join() === roots.join() &&
+            custom.flatTracks.filter(n => n.uri).length === 1 && custom.hasPinnedTrack(node);
+    }""")
+    group.uncheck()
+    assert native.evaluate("""() => {
+        const {original, custom, node, roots} = workspaceAudit;
+        return original.children.map(n => n.id).join() === roots.join() &&
+            custom.children.length === 1 && custom.children[0] === node && custom.hasPinnedTrack(node);
+    }""")
+    native.evaluate("app.trace.workspaces.switchWorkspace(workspaceAudit.original)")
+    controls.get_by_label("Resource measurements", exact=True).wait_for()
+
 
 def verify(site):
     with ThreadingHTTPServer(

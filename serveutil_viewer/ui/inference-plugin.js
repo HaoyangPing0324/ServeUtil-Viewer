@@ -5,8 +5,7 @@ class ServeUtilPlugin {
     trace.onTraceReady.addListener(() => this.setup(trace));
   }
   constructor() {
-    this.groups = [];
-    this.hidden = new Set();
+    this.layouts = new WeakMap();
     this.depth = "all";
     this.names = "original";
     this.kind = "all";
@@ -16,6 +15,12 @@ class ServeUtilPlugin {
   label(en, zh) {
     return parent.document.documentElement.lang.startsWith("zh") ? zh : en;
   }
+  layout(workspace = this.trace.currentWorkspace) {
+    if (!this.layouts.has(workspace)) {
+      this.layouts.set(workspace, {groups: [], resources: [], hidden: new Set(), grouped: false, roots: []});
+    }
+    return this.layouts.get(workspace);
+  }
   async setup(trace) {
     // Set the initial drawer size only. Perfetto retains its resize and collapse controls.
     const root = document.querySelector(".pf-ui-main");
@@ -24,27 +29,8 @@ class ServeUtilPlugin {
       initCssConstants(root);
     }
     const workspace = trace.currentWorkspace;
-    this.originalRoots = [...workspace.children];
-    this.categoryFor = new Map();
-    this.grouped = false;
     this.trace = trace;
-    const categories = new Map();
-    const group = (key, title) => {
-      if (!categories.has(key)) categories.set(key,new TrackNode({name:title,collapsed:false,isSummary:true}));
-      return categories.get(key);
-    };
-    for (const node of this.originalRoots) {
-      const children = [node,...node.flatTracks];
-      const isGpu = children.some(n => /\b(cuda stream|stream\s*\d+|gpu\s*\d+)\b/i.test(n.name));
-      const isCpu = children.some(n => /\b(thread|cpu|python|process|sched)\b|python\d/i.test(n.name));
-      const isComm = children.some(n=> /\bnccl\b|collective|kv transfer/i.test(n.name));
-      const category = isGpu ? group("gpu","GPU") : isCpu ? group("cpu","CPU") :
-        isComm ? group("communication",this.label("Communication","通信")) :
-        group("other",this.label("Other recorded tracks","其他原始轨道"));
-      this.categoryFor.set(node, category);
-      node.expandAll();
-    }
-    this.categories = [...categories.values()];
+    for (const node of workspace.children) node.expandAll();
     for (const desc of trace.tracks.getAllTracks()) {
       const renderer = desc.renderer;
       if (!(renderer instanceof SliceTrack) || renderer.rootTableName !== "slice") continue;
@@ -53,13 +39,13 @@ class ServeUtilPlugin {
       this.datasets.push({renderer,source,original:renderer.attrs.dataset,levels:renderer.rowCount});
     }
     try {
-      await this.addMeasurements(trace);
+      await this.addMeasurements(trace, workspace);
     } catch (error) {
       this.metricError = String(error);
     }
     this.installBridge(trace);
   }
-  async addMeasurements(trace) {
+  async addMeasurements(trace, workspace) {
     const series=parent.serveutilMeasurements?.() || [];
     if (!series.length) return;
     const q=str=>"'"+String(str??"").replaceAll("'","''")+"'";
@@ -109,16 +95,17 @@ class ServeUtilPlugin {
     await trace.engine.query("CREATE INDEX serveutil_sample_time ON serveutil_samples(series,ts)");
     for (const key of ["bandwidth","compute","relative","findings","windows"])
       if (categories.has(key)) parentGroup.addChildLast(categories.get(key));
-    trace.currentWorkspace.addChildLast(parentGroup);
-    this.groups.push(parentGroup);
+    workspace.addChildLast(parentGroup);
+    this.layout(workspace).resources.push(parentGroup);
+    this.layout(workspace).groups.push(parentGroup);
     raf.scheduleFullRedraw();
   }
   installBridge(trace) {
     const component = this;
     window.serveutilTimeline = {
       get trackCount() { return trace.tracks.getAllTracks().length; },
-      get groups() { return component.groups.map(g => g.name); },
-      get filtered() { return [...component.hidden]; },
+      get groups() { return component.layout().groups.map(g => g.name); },
+      get filtered() { return [...component.layout().hidden].map(g => g.name); },
       query: async sql => {
         const result = await trace.engine.query(sql);
         const cols = result.columns(), values = [];
@@ -153,9 +140,10 @@ class ServeUtilPlugin {
     this.timer=setInterval(()=>{
       const selection = trace.selection.selection;
       const route = Router.getCurrentRoute().page;
-      if (this.previousSelection !== selection || this.route !== route) {
+      if (this.previousSelection !== selection || this.route !== route || this.workspace !== trace.currentWorkspace) {
         this.previousSelection = selection;
         this.route = route;
+        this.workspace = trace.currentWorkspace;
         this.renderControls();
         parent.dispatchEvent(new CustomEvent("serveutil-area",{detail:window.serveutilTimeline.range()}));
       }
@@ -210,29 +198,57 @@ class ServeUtilPlugin {
   }
   groupByActivity(enabled) {
     const workspace = this.trace.currentWorkspace;
-    this.grouped = enabled;
-    const resources = this.groups.filter(node => !this.categories.includes(node));
-    for (const category of this.categories) {
-      category.remove();
-      this.hidden.delete(category.name);
+    const layout = this.layout(workspace);
+    if (layout.grouped === enabled) return;
+    layout.grouped = enabled;
+    if (enabled) {
+      layout.roots = [...workspace.children];
+      const categories = new Map();
+      for (const node of layout.roots) {
+        if (layout.resources.includes(node)) continue;
+        const children = [node, ...node.flatTracks];
+        const name = children.some(n => /\b(cuda stream|stream\s*\d+|gpu\s*\d+)\b/i.test(n.name)) ? "GPU"
+          : children.some(n => /\b(thread|cpu|python|process|sched)\b|python\d/i.test(n.name)) ? "CPU"
+          : children.some(n => /\bnccl\b|collective|kv transfer/i.test(n.name)) ? this.label("Communication","通信")
+          : this.label("Other recorded tracks","其他原始轨道");
+        if (!categories.has(name)) {
+          const category = new TrackNode({name, collapsed:false, isSummary:true});
+          workspace.addChildBefore(category, node);
+          categories.set(name, category);
+        }
+        categories.get(name).addChildLast(node);
+      }
+      layout.groups = [...categories.values(), ...layout.resources];
+    } else {
+      const categories = layout.groups.filter(node => !layout.resources.includes(node) &&
+        (node.workspace === workspace || layout.hidden.has(node)));
+      // Keep edits made in the native workspace while categories were visible.
+      // A moved or explicitly removed track no longer belongs to a category.
+      const children = new Set(categories.flatMap(group => [...group.children]));
+      for (const node of layout.roots) {
+        if (children.delete(node) || (layout.resources.includes(node) && node.workspace === workspace))
+          workspace.addChildLast(node);
+      }
+      for (const node of children) workspace.addChildLast(node);
+      for (const group of categories) {
+        group.remove();
+        layout.hidden.delete(group);
+      }
+      layout.groups = [...layout.resources];
+      layout.roots = [];
     }
-    for (const node of this.originalRoots) {
-      if (enabled) this.categoryFor.get(node).addChildLast(node);
-      else workspace.addChildLast(node);
-    }
-    if (enabled) for (const category of this.categories) workspace.addChildLast(category);
-    for (const node of resources) if (!this.hidden.has(node.name)) workspace.addChildLast(node);
-    this.groups = enabled ? [...this.categories, ...resources] : resources;
     this.renderControls();
     raf.scheduleFullRedraw();
   }
   toggle(node) {
-    if (this.hidden.delete(node.name)) {
+    const layout = this.layout();
+    if (!layout.groups.includes(node)) return;
+    if (layout.hidden.delete(node)) {
       // Restore the original category order without recreating any tracks.
-      const next = this.groups.slice(this.groups.indexOf(node)+1).find(g=>g.parent);
+      const next = layout.groups.slice(layout.groups.indexOf(node)+1).find(g=>g.workspace === this.trace.currentWorkspace);
       if (next) this.trace.currentWorkspace.addChildBefore(node,next);
       else this.trace.currentWorkspace.addChildLast(node);
-    } else { node.remove(); this.hidden.add(node.name); }
+    } else { node.parent?.removeChild(node); layout.hidden.add(node); }
     raf.scheduleFullRedraw();
   }
   renderControls() {
@@ -240,15 +256,16 @@ class ServeUtilPlugin {
     const m = import_mithril.default, trace = this.trace;
     const route = Router.getCurrentRoute().page;
     const timeline = !route || route === "/" || route === "/viewer";
+    const layout = this.layout();
     m.render(this.toolbar, [
         this.metricError && m("span",{role:"alert"},this.metricError),
         m("details.su-display", [
           m("summary",this.label("Display","显示设置")),
           m("div.su-filter-list", [
-        m("label",[m("input",{type:"checkbox",checked:this.grouped,
+        m("label",[m("input",{type:"checkbox",checked:layout.grouped,
           onchange:e=>this.groupByActivity(e.target.checked)})," "+this.label("Group tracks by activity","按活动分组")]),
-        ...this.groups.map(node => m("label",[
-          m("input",{type:"checkbox",checked:!this.hidden.has(node.name),onchange:()=>this.toggle(node)})," "+node.name])),
+        ...layout.groups.map(node => m("label",[
+          m("input",{type:"checkbox",checked:!layout.hidden.has(node),onchange:()=>this.toggle(node)})," "+node.name])),
         this.select(m,this.label("Depth","层级"),"depth",[
           ["all",this.label("All levels","全部层级")],["top",this.label("Levels 1–2","一至二层")],
           ...Array.from({length:Math.max(1,...this.datasets.map(d=>d.levels||1))},(_,i)=>[String(i),String(i+1)]),
