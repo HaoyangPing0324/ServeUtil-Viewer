@@ -14,29 +14,82 @@ from importlib.resources import files
 from pathlib import Path
 from zipfile import ZipFile
 
+import ijson
+
 from .native_view import workspace_assets
 
 
-def _convert_to_json(converter, source, directory):
-    attachment = directory / "attachment"
+def _compressed_download(path):
+    encoded = io.BytesIO()
+    with path.open("rb") as raw, gzip.GzipFile(fileobj=encoded, mode="wb", compresslevel=3, mtime=0) as compressed:
+        shutil.copyfileobj(raw, compressed)
+    return base64.b64encode(encoded.getbuffer()).decode("ascii")
+
+
+def _write_original(source, output):
     payload = source["payload"]
-    with attachment.open("wb") as stream:
-        for i in range(0, len(payload), 1024 * 1024):
-            stream.write(base64.b64decode(payload[i:i + 1024 * 1024]))
-    input_path = attachment
     if source.get("compress_attachment"):
-        input_path = directory / "input"
-        with gzip.open(attachment, "rb") as compressed, input_path.open("wb") as raw:
-            shutil.copyfileobj(compressed, raw)
+        # The outer gzip envelope belongs to the HTML, not the source file.
+        with tempfile.TemporaryFile() as attachment:
+            _decode_payload(payload, attachment)
+            attachment.seek(0)
+            with gzip.GzipFile(fileobj=attachment) as raw:
+                shutil.copyfileobj(raw, output)
+    else:
+        _decode_payload(payload, output)
+
+
+def _decode_payload(payload, stream):
+    for i in range(0, len(payload), 1024 * 1024):
+        stream.write(base64.b64decode(payload[i:i + 1024 * 1024]))
+
+
+def prepare_capture_download(manifest, sources):
+    """Attach the collector's full Chrome export to its original set of workers."""
+    members = [entry["file"] for entry in manifest["traces"]]
+    if len(members) < 2 or len(set(members)) != len(members):
+        return
+    rows = {s.get("relative_path") or s.get("sourcePath"): s for s in sources
+            if s["kind"] in {"folder", "trace", "auxiliary"}}
+    if any(name not in rows or not name.lower().endswith((".json", ".json.gz")) for name in members):
+        return
+    try:
+        from serveutil.raw_trace import export_full
+    except ImportError:
+        return
+    with tempfile.TemporaryDirectory() as temp:
+        capture = Path(temp) / "capture"
+        capture.mkdir()
+        output = Path(temp) / "full.json"
+        try:
+            # Run the existing exporter on the exact attachments saved into the
+            # HTML, even if a live profiler replaces its files during export.
+            for name in members:
+                path = Path(name)
+                if path.is_absolute() or ".." in path.parts or path == Path("capture.json"):
+                    raise ValueError("expected a trace path relative to the capture")
+                dest = capture / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with dest.open("xb") as raw:
+                    _write_original(rows[name], raw)
+            (capture / "capture.json").write_text(json.dumps(manifest), encoding="utf-8")
+            export_full(capture, output)
+        except (ValueError, OSError, EOFError, ijson.JSONError) as exc:
+            logging.getLogger(__name__).warning("Could not prepare the full capture JSON: %s", exc)
+            return
+        rows[members[0]]["fullCapture"] = {"members": members, "payload": _compressed_download(output)}
+
+
+def _convert_to_json(converter, source, directory):
+    input_path = directory / "input"
+    with input_path.open("wb") as stream:
+        _write_original(source, stream)
     output_path = directory / "trace.json"
     subprocess.run([converter, "json", str(input_path), str(output_path)],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     if not output_path.stat().st_size:
         raise ValueError("traceconv produced an empty file")
-    encoded = io.BytesIO()
-    with output_path.open("rb") as raw, gzip.GzipFile(fileobj=encoded, mode="wb", compresslevel=3, mtime=0) as compressed:
-        shutil.copyfileobj(raw, compressed)
-    return base64.b64encode(encoded.getbuffer()).decode("ascii")
+    return _compressed_download(output_path)
 
 
 def prepare_conversions(sources):

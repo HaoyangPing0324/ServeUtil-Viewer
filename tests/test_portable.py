@@ -5,6 +5,8 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType
+from unittest.mock import patch
 
 from serveutil_viewer.report import render, render_data
 
@@ -18,6 +20,37 @@ def payload(html):
 
 
 class PortableReportTests(unittest.TestCase):
+    def test_full_capture_export_reads_the_embedded_files(self):
+        from serveutil_viewer.offline import prepare_capture_download
+        from serveutil_viewer.originals import _record
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            names = ["prefill/rank.json", "decode/rank.json.gz"]
+            originals = [b'{"traceEvents":[]}', gzip.compress(b'{"traceEvents":[]}')]
+            manifest = {"traces": [{"file": name, "rank": 0} for name in names]}
+            rows = []
+            for name, raw in zip(names, originals):
+                path = root / name
+                path.parent.mkdir()
+                path.write_bytes(raw)
+                rows.append({**_record(path, path.name), "sourcePath": name})
+                path.unlink()
+
+            def export(snapshot, destination):
+                self.assertEqual(json.loads((snapshot / "capture.json").read_text()), manifest)
+                self.assertEqual([(snapshot / name).read_bytes() for name in names], originals)
+                destination.write_bytes(b'{"traceEvents":[]}')
+
+            module = ModuleType("serveutil.raw_trace")
+            module.export_full = export
+            with patch.dict("sys.modules", {"serveutil.raw_trace": module}):
+                prepare_capture_download(manifest, rows)
+            saved = rows[0]["fullCapture"]
+            self.assertEqual(saved["members"], names)
+            self.assertEqual(gzip.decompress(base64.b64decode(saved["payload"])), b'{"traceEvents":[]}')
+            self.assertNotIn("fullCapture", rows[1])
+
     def test_reopening_large_encoded_html_preserves_one_compression_layer(self):
         import random
 

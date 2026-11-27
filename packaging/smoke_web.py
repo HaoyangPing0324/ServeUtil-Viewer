@@ -1,6 +1,7 @@
 """Open the static site, inspect a measured collective and import a local Kineto trace."""
 
 import argparse
+import base64
 import functools
 import gzip
 import json
@@ -15,7 +16,8 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import sync_playwright
 from native_trace import BINARY_TRACE
 from verify_parity import check_members
-from serveutil_viewer.report import render
+from serveutil_viewer.originals import from_html
+from serveutil_viewer.report import render, render_data
 
 
 def verify_sql(page, sql, expected):
@@ -137,6 +139,15 @@ def verify_native_open_trace(page):
         page.locator("#saveOriginal").click()
     assert saved.value.suggested_filename == "replacement.pftrace"
     assert Path(saved.value.path()).read_bytes() == BINARY_TRACE
+    native = page.locator("#nativeFrame iframe").element_handle().content_frame()
+    assert native.evaluate("app.trace.traceInfo.source.type === 'FILE' && app.trace.traceInfo.downloadable")
+    # Exercise Perfetto's browser-download path without invoking a system save dialog.
+    native.evaluate("window.showSaveFilePicker = undefined")
+    frame.get_by_title("Show sidebar", exact=True).click()
+    with page.expect_download() as saved:
+        frame.get_by_role("button", name="file_download Download", exact=True).click()
+    assert saved.value.suggested_filename == "replacement.pftrace"
+    assert saved.value.path().read_bytes() == BINARY_TRACE
 
 
 def verify_capture_cycles(page):
@@ -779,6 +790,45 @@ def verify_offline_report(browser, site):
             context.close()
 
 
+def conversion_menu(page):
+    page.wait_for_function("document.querySelector('#nativeFrame iframe')?.contentWindow.serveutilTimeline",
+                           timeout=90000)
+    frame = page.frame_locator("#nativeFrame iframe")
+    frame.get_by_title("Show sidebar", exact=True).click()
+    frame.get_by_text("Convert trace", exact=True).click()
+    return frame.get_by_role("button", name="Convert to .json")
+
+
+def verify_offline_group_download(browser, directory):
+    names = ["worker0.json", "worker1.json", "worker2.json"]
+    manifest = {"engine": "torch", "traces": []}
+    events = []
+    for i, name in enumerate(names):
+        event = {"ph": "X", "name": name, "ts": 1, "dur": 10, "pid": i + 1, "tid": i + 1}
+        events.append(event)
+        (directory / name).write_text(json.dumps({"traceEvents": [event]}))
+        manifest["traces"].append({"file": name, "rank": i, "node": "A" if i < 2 else "B"})
+    (directory / "capture.json").write_text(json.dumps(manifest))
+    sources = from_html(render(directory))
+    full = json.dumps({"traceEvents": events}).encode()
+    first = next(s for s in sources if s["relative_path"] == names[0])
+    first["fullCapture"] = {"members": names, "payload": base64.b64encode(gzip.compress(full)).decode()}
+    document = directory / "merged.html"
+    render_data(None, document, raw_sources=sources)
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(document.as_uri())
+        menu = conversion_menu(page)
+        with page.expect_download() as download:
+            menu.click()
+        assert download.value.path().read_bytes() == full
+        page.locator("#nativeSources").select_option(label="A · all ranks")
+        conversion_menu(page).click()
+        page.frame_locator("#nativeFrame iframe").get_by_text("Save original keeps all selected", exact=False).wait_for()
+    finally:
+        page.close()
+
+
 def verify_offline_downloads(browser, directory, sources):
     """Exercise the menu, then compare downloaded bytes or native conversion results."""
     for source in sources:
@@ -788,12 +838,8 @@ def verify_offline_downloads(browser, directory, sources):
         try:
             page = context.new_page()
             page.goto(document.as_uri())
-            page.wait_for_function("document.querySelector('#nativeFrame iframe')?.contentWindow.serveutilTimeline",
-                                   timeout=90000)
+            convert = conversion_menu(page)
             frame = page.frame_locator("#nativeFrame iframe")
-            frame.get_by_title("Show sidebar", exact=True).click()
-            frame.get_by_text("Convert trace", exact=True).click()
-            convert = frame.get_by_role("button", name="Convert to .json")
             is_binary = ".pftrace" in source.suffixes
             if is_binary and not shutil.which("traceconv"):
                 convert.click()
@@ -881,6 +927,7 @@ def verify(site):
                     fixture = Path(__file__).resolve().parents[1] / "examples" / "decode.synthetic.json"
                     compressed.write_bytes(gzip.compress(fixture.read_bytes(), mtime=0))
                     verify_offline_downloads(browser, folder, [binary, compressed])
+                    verify_offline_group_download(browser, folder)
                 page.goto(root + "h20-allreduce.html")
                 page.get_by_role("button", name="Rank 0 · all_reduce", exact=False).first.click()
                 assert "Logical bytes" in page.locator("#details").inner_text()

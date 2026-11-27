@@ -240,13 +240,16 @@ function adjacentEvent(direction) {
 $("keyHelp").onclick = () => $("shortcutDialog").showModal();
 $("closeHelp").onclick = () => $("shortcutDialog").close();
 $("closeDetails").onclick = () => { hideInspector(); canvas.focus({preventScroll:true}); };
-document.addEventListener("keydown", e => {
+function openTraceShortcut(e) {
   if (e.key.toLowerCase() === "o" && e.ctrlKey !== e.metaKey && !e.altKey && !e.shiftKey &&
       !e.isComposing && !e.defaultPrevented) {
     e.preventDefault();
+    e.stopPropagation();
     $("file").click();
-    return;
   }
+}
+document.addEventListener("keydown", openTraceShortcut, true);
+document.addEventListener("keydown", e => {
   if (!nativePanel.hidden && e.code === "KeyF" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey &&
       !e.isComposing && !document.querySelector("dialog[open]") &&
       !e.target.closest?.("input, select, textarea, [contenteditable=true]")) {

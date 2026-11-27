@@ -89,6 +89,7 @@ INVENTORY = """async () => {
   }
   return {
     tables,
+    downloadableBytes: app.trace.traceInfo.downloadable ? (await app.trace.getTraceFile()).size : null,
     tracks: app.trace.currentWorkspace.flatTracks.filter(n => n.uri).map(n =>
       JSON.stringify([n.uri, n.name, n.getAncestors().map(a => a.name)])),
     commands: app.commands.getCommands().map(c => JSON.stringify([c.id, c.defaultHotkey])),
@@ -203,11 +204,13 @@ def verify(paths, directory, offline=False):
                 different = [name for name, table in tables.items() if adapted["tables"].get(name) != table]
                 if different:
                     raise ValueError(f"{path.name}: different SQL contents in {different}")
+                if adapted["downloadableBytes"] != original["downloadableBytes"]:
+                    raise ValueError(f"{path.name}: the original trace download differs in availability or size")
                 for key in ("tracks", "commands", "menu"):
                     missing = Counter(original[key]) - Counter(adapted[key])
                     if missing:
                         raise ValueError(f"{path.name}: missing {key}: {dict(missing)}")
-                print(json.dumps(dict(file=path.name, sha256=checksum, tables=len(tables),
+                print(json.dumps(dict(file=path.name, sha256=checksum, downloadable_bytes=original["downloadableBytes"], tables=len(tables),
                                       nonempty=sum(table["rows"] > 0 for table in tables.values()),
                                       tracks=len(original["tracks"]), commands=len(original["commands"]),
                                       menu=len(original["menu"])), sort_keys=True), flush=True)

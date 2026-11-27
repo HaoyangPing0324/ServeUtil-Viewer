@@ -20,8 +20,9 @@ def from_html(html):
     return records
 
 
-def _record(path, title, rank=None, node=None, kind="trace"):
-    raw = path.read_bytes()
+def _record(path, title, rank=None, node=None, kind="trace", *, raw=None):
+    if raw is None:
+        raw = path.read_bytes()
     already_gz = raw.startswith(b"\x1f\x8b")
     payload = raw if already_gz else gzip.compress(raw, compresslevel=1, mtime=0)
     return dict(
@@ -53,13 +54,15 @@ def unavailable_export(file, entry):
         return entry.get("export_error")
 
 
-def attachments(path, report=None):
+def attachments(path, report=None, *, manifest=None):
     if path.is_file():
         return [_record(path, path.name)]
-    manifest = path / "capture.json"
-    if not manifest.exists():
-        return []
-    m = json.loads(manifest.read_text(encoding="utf-8"))
+    if manifest is None:
+        manifest_path = path / "capture.json"
+        if not manifest_path.exists():
+            return []
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    m = manifest
     result = []
     same_host = len({entry.get("node") for entry in m["traces"]}) <= 1
     parsed = {

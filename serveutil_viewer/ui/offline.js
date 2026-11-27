@@ -1,9 +1,7 @@
 let offlineBlobs;
-const preparedDownloads = new WeakMap();
-
 async function convertPackagedTrace(win, trace, opts, src, openedFile) {
   if (opts.format === "json" && !opts.truncate) {
-    const prepared = src && trace === openedFile && (src.chromeJson || preparedDownloads.get(src.file));
+    const prepared = src && trace === openedFile && preparedJson(src);
     let stream;
     if (prepared) {
       const gzip = await originalBlob({payload:prepared});
@@ -23,8 +21,10 @@ async function convertPackagedTrace(win, trace, opts, src, openedFile) {
       return {ok:true, result:{buffer, name:"trace.json"}};
     }
   }
-  return {ok:false, error:{serveutilConversion:true, title:uiText("Convert trace"),
-    message:uiText("Save the original recording and convert it with Perfetto traceconv. To include a binary trace’s JSON download in this HTML, install traceconv on the report generator’s PATH and export the report again.")}};
+  const message = (src?.members && trace === openedFile) || /\.tar(?:\.gz)?$/i.test(trace.name || "")
+    ? "Save original keeps all selected workers and clocks in a Perfetto archive. To export all Chrome events, run serveutil export --full CAPTURE -o full.json on the original capture directory."
+    : "Save the original recording and convert it with Perfetto traceconv. To include a binary trace’s JSON download in this HTML, install traceconv on the report generator’s PATH and export the report again.";
+  return {ok:false, error:{serveutilConversion:true, title:uiText("Convert trace"), message:uiText(message)}};
 }
 
 function offlineTimelineFailed(generation, reason) {
@@ -90,7 +90,7 @@ async function startPackagedTimeline(frame, src, generation) {
   if (generation !== nativeGeneration || !src) return;
   const blob = await originalBlob(src);
   if (generation !== nativeGeneration) return;
-  file = new win.File([blob], src.name);
+  file = timelineFile(win, blob, src);
   await openFile(file);
   if (generation === nativeGeneration) nativeStatus.textContent = "";
 }

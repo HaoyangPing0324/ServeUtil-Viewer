@@ -3,6 +3,32 @@ const nativePanel = document.getElementById("nativePanel");
 const nativeSources = document.getElementById("nativeSources");
 const nativeStatus = document.getElementById("nativeStatus");
 let originals = JSON.parse(document.getElementById("raw-sources").textContent);
+const preparedDownloads = new WeakMap();
+const captureDownloads = new WeakMap();
+function registerCaptureDownload(sources) {
+  const group = sources.find(source => source.fullCapture)?.fullCapture;
+  if (!Array.isArray(group?.members) || !group.members.length || typeof group.payload !== "string") return;
+  const byPath = new Map(sources.filter(s => ["folder", "trace", "auxiliary"].includes(s.kind))
+    .map(s => [s.relative_path || s.sourcePath, s]));
+  if (group.members.every(path => byPath.has(path))) {
+    group.members.forEach((path, index) => captureDownloads.set(byPath.get(path), {group, index}));
+  }
+}
+function preparedJson(src) {
+  if (!src.members) return src.chromeJson || preparedDownloads.get(src.file);
+  const entries = src.members.map(s => captureDownloads.get(s.file || s));
+  const group = entries[0]?.group;
+  if (group && group.members.length === entries.length &&
+      entries.every((entry, i) => entry?.group === group && entry.index === i)) return group.payload;
+}
+function timelineFile(win, blob, src) {
+  const file = new win.File([blob], src.name);
+  const payload = preparedJson(src);
+  win.serveutilPreparedJson = candidate => {
+    if (candidate === file && payload) return originalBlob({payload, compress_attachment:true});
+  };
+  return file;
+}
 let profilerOutputs = [];
 const outputPicker = document.getElementById("profilerOutputs");
 const saveOriginal = document.getElementById("saveOriginal");
@@ -148,7 +174,14 @@ async function postOriginal(frame, origin, src, generation) {
   if (!src) return;
   const blob = await originalBlob(src);
   if (nativeGeneration !== generation || nativeFrame !== frame) return;
-  const options = {title:src.title,fileName:src.name,keepApiOpen:true,shareable:false};
+  const win = frame.contentWindow;
+  if (typeof win.serveutilOpenFile === "function") {
+    // The native FILE importer streams large Blobs and enables trace downloads.
+    await win.serveutilOpenFile(timelineFile(win, blob, src));
+    if (nativeGeneration === generation) nativeStatus.textContent = "";
+    return;
+  }
+  const options = {title:src.title,fileName:src.name,keepApiOpen:true,shareable:false,downloadable:true};
   // Multi-rank captures can exceed the size of one JavaScript ArrayBuffer.
   // The upstream streaming API reads progressively and keeps original downloads separate.
   if (blob.size > 32 * 1024 * 1024) {
@@ -257,7 +290,10 @@ async function openNative(preferredRank = true) {
   frame.allow = "fullscreen";
   // File drops inside the timeline do not bubble to the outer document.
   frame.addEventListener("load", () => {
-    if (frame.contentDocument) enableTraceDrop(frame.contentDocument);
+    if (frame.contentDocument) {
+      enableTraceDrop(frame.contentDocument);
+      frame.contentDocument.addEventListener("keydown", openTraceShortcut, true);
+    }
   });
   if (embeddedRuntime) {
     frame.addEventListener("load", () => {

@@ -45,9 +45,14 @@ def render(path=None, destination=None, *, analyze=None, standalone=None):
 
     data = None
     raw_sources = []
+    manifest = None
     if path is not None:
         path = Path(path)
         if path.is_dir():
+            manifest_path = path / "capture.json"
+            if manifest_path.is_file():
+                manifest_bytes = manifest_path.read_bytes()
+                manifest = json.loads(manifest_bytes)
             if analyze is not None:
                 data = analyze(path)
             if data is None and (path / "report.json").exists():
@@ -55,10 +60,11 @@ def render(path=None, destination=None, *, analyze=None, standalone=None):
             if data is None and (path / "report.html").exists():
                 data = _portable_data(path / "report.html")
             if data is not None:
-                raw_sources = originals.attachments(path, data if "traces" in data else None)
+                raw_sources = originals.attachments(path, data if "traces" in data else None, manifest=manifest)
             else:
                 # Reuse the browser's capture-folder importer for older raw captures.
-                manifest = json.loads((path / "capture.json").read_text(encoding="utf-8"))
+                if manifest is None:
+                    raise ValueError("The capture directory has no capture.json or report.")
                 members = ["capture.json"]
                 for entry in manifest["traces"]:
                     primary = (path / entry["file"]).resolve()
@@ -78,7 +84,8 @@ def render(path=None, destination=None, *, analyze=None, standalone=None):
                         raise ValueError("File outside capture directory")
                     if name not in required and not file.is_file():
                         continue
-                    item = originals._record(file, file.name, kind="folder")
+                    item = originals._record(file, file.name, kind="folder",
+                                             raw=manifest_bytes if name == "capture.json" else None)
                     item["relative_path"] = name
                     raw_sources.append(item)
         elif path.suffix.lower() == ".html":
@@ -111,6 +118,12 @@ def render(path=None, destination=None, *, analyze=None, standalone=None):
         and Path(destination).resolve() == Path(path).resolve()
     ):
         raise ValueError("choose an HTML output separate from the input")
+    if standalone is None:
+        standalone = destination is not None
+    if standalone and manifest is not None:
+        from .offline import prepare_capture_download
+
+        prepare_capture_download(manifest, raw_sources)
     return render_data(data, destination, raw_sources=raw_sources, standalone=standalone)
 
 

@@ -31,6 +31,19 @@ def workspace_assets(archive):
     # sidebar and trace import diagnostics are useful in this mode as well.
     changes = (
         (b"new PerfettoUiEmbedder()", b"new DefaultEmbedder()"),
+        (b'window.addEventListener("message", postMessageHandler, { passive: true });',
+         b'window.addEventListener("message", postMessageHandler, { passive: true });'
+         b'window.serveutilOpenFile = file => app.openTraceFromFile(file);'),
+        (b"async function convertTraceToJson(trace) {",
+         b"async function convertTraceToJson(trace) {\n"
+         b"const prepared = window.serveutilPreparedJson?.(trace.traceInfo.source.file);\n"
+         b"if (prepared) { download({content: await prepared, fileName: 'trace.json'}); return; }"),
+        # A pending focus animation must not overwrite a later pan, zoom, or
+        # interval jump. Animation frames update _visibleWindow directly.
+        (b"setVisibleWindow(ts) {\n",
+         b"setVisibleWindow(ts) {\n"
+         b"if (this._animationStartTime !== void 0) { raf.stopAnimation(this.onAnimation);"
+         b"this._animationStartTime = this._animationStartWindow = this._animationTargetWindow = void 0; }\n"),
         # The native Open trace command (also Ctrl/Cmd+O) must replace the
         # recording in the host too, so its curves and downloads follow suit.
         (

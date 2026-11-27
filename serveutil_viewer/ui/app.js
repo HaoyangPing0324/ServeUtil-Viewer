@@ -1732,6 +1732,7 @@ function reportMember(data, source) {
     (t.source_path ? t.source_path === source.sourcePath : t.file === source.name));
 }
 async function loadEmbeddedReport(data, sources) {
+  registerCaptureDownload(sources);
   const sideFiles = new Set();
   for (const src of sources) {
     if (src.kind !== "trace" || !src.payload) continue;
@@ -1768,10 +1769,12 @@ async function portableFile(file) {
   return data?.schema === "serveutil.report/1" ? data : null;
 }
 async function openEmbeddedSources(sources) {
+  registerCaptureDownload(sources);
   const folder = sources.every(item => item.kind === "folder");
   const files = await Promise.all(sources.map(async item => {
     const file = new File([await originalBlob(item)], item.name);
-    if (embeddedRuntime && item.chromeJson) preparedDownloads.set(file, item.chromeJson);
+    if (item.chromeJson) preparedDownloads.set(file, item.chromeJson);
+    if (captureDownloads.has(item)) captureDownloads.set(file, captureDownloads.get(item));
     if (folder) Object.defineProperty(file, "webkitRelativePath", {value:"capture/"+item.relative_path});
     return file;
   }));
