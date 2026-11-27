@@ -223,6 +223,9 @@ def verify_rank_across_nodes(page):
                      "traceEvents": [dict(ph="X", cat="cpu_op", ts=8, dur=1, pid=1, tid=1, name="annotated prefill")]}
         (root / "annotated.json").write_text(json.dumps(alternate))
         entries[0]["native_exports"] = ["annotated.json"]
+        (root / "decode").mkdir()
+        (root / "decode/annotated.json").write_text(json.dumps(alternate).replace("annotated prefill", "annotated decode"))
+        entries[1]["native_exports"] = ["decode/annotated.json"]
         nodes = [dict(name=node, clock=dict(offset_ns=offset, uncertainty_ns=1))
                  for node, offset in (("prefill", 0), ("decode", 3000))]
         (root / "capture.json").write_text(json.dumps(dict(engine="sglang", traces=entries, nodes=nodes)))
@@ -246,7 +249,10 @@ def verify_rank_across_nodes(page):
         page.locator("#node").select_option("")
         page.locator("#rank").select_option("")
         verify_sql(page, sql, all_events)
-        page.locator("#nativeSources").select_option(label="0 · annotated.json")
+        variants = page.locator("#nativeSources option").filter(has_text="annotated.json")
+        assert variants.all_text_contents() == ["0 · annotated.json (prefill / prefill-0.json)",
+                                                "0 · annotated.json (decode / decode-0.json)"]
+        page.locator("#nativeSources").select_option(variants.first.get_attribute("value"))
         verify_sql(page, sql, "selected annotated prefill")
         assert page.evaluate("String(nativeOffset())") == "8000"
         with page.expect_download() as download:

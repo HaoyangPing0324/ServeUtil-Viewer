@@ -71,12 +71,20 @@ function setOriginals(sources) {
   }
   originals = [...groups, ...sources];
   nativeSources.replaceChildren();
+  const seen = new Set(), duplicates = new Set();
+  for (const source of originals) {
+    if (seen.has(source.title)) duplicates.add(source.title);
+    seen.add(source.title);
+  }
   for (let i = 0; i < originals.length; i++) {
     const src = originals[i];
     if (src.kind === "unavailable") continue;
     const option = document.createElement("option");
     option.value = String(i);
-    option.textContent = src.title;
+    const context = duplicates.has(src.title)
+      ? [src.node, src.sourcePath].filter(Boolean).join(" / ")
+      : "";
+    option.textContent = context ? src.title + " (" + context + ")" : src.title;
     nativeSources.append(option);
   }
   document.getElementById("rawView").hidden = !nativeSources.length || location.protocol === "file:";
