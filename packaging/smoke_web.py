@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 from playwright.sync_api import sync_playwright
 from native_trace import BINARY_TRACE
+from verify_parity import check_members
 from serveutil_viewer.report import render
 
 
@@ -236,7 +237,9 @@ def verify_rank_across_nodes(page):
         verify_sql(page, sql, all_events)
         with page.expect_download() as download:
             page.locator("#saveOriginal").click()
-        with tarfile.open(download.value.path()) as archive:
+        saved = Path(download.value.path())
+        check_members(root, saved)
+        with tarfile.open(saved) as archive:
             members = json.load(archive.extractfile("perfetto_manifest.json"))["perfetto_manifest"]["files"]
             assert members[1]["clocks"]["offset_ns"] == 3000
             assert members[2]["clocks"]["sync_to"]["file"] == members[0]["path"]

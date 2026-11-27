@@ -38,4 +38,4 @@ serveutil export --full rank0.json rank1.json.gz --clocks clocks.json -o full.js
 
 同一份 Qwen3-0.6B 的 H20 采集包含 190,250 条原始记录。分别用项目锁定版本的 Perfetto 和 ServeUtil Viewer 打开后，在两个浏览器中查询并核对哈希。135,972 个时间片（包括时间戳、原始 ID、父项和层级）、2,279,945 条参数记录和 26,609 条关联线完全一致。默认布局保留上游的 12 个轨道条目及其名称、标识和层级路径，另有 74 个资源与分析轨道条目。公开样例对元数据及事件参数做了脱敏。
 
-如需自行核对，在 Viewer 仓库执行 `python packaging/site.py` 构建网页，安装 Playwright 和 Chromium，再运行 `python packaging/verify_parity.py TRACE`。该命令在两个查看器中打开同一文件，比较原始 SQL 表和视图、轨道路径、命令、默认快捷键和当前 trace 的菜单项。两个计数器记录浏览器本次导入耗时，比较时仅归一化它们的耗时值。
+如需自行核对，在 Viewer 仓库执行 `python packaging/site.py` 构建网页，安装 Playwright 和 Chromium，再运行 `python packaging/verify_parity.py TRACE_OR_CAPTURE`。参数可以是 trace 文件或包含 `capture.json` 的采集目录。对于目录，该命令打开全部 rank 的总图，导出原始数据，将每份文件与采集原件逐字节核对，再用原版 Perfetto 打开相同数据。比对范围包括原始 SQL 表和视图、轨道路径、命令、默认快捷键和当前 trace 的菜单项。两个计数器记录浏览器本次导入耗时，比较时仅归一化它们的耗时值。

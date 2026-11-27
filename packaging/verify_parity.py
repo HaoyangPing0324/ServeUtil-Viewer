@@ -1,8 +1,10 @@
 """Compare a trace opened in stock Perfetto and ServeUtil Viewer in Chromium."""
 
 import argparse
+import gzip
 import hashlib
 import json
+import tarfile
 from collections import Counter
 from contextlib import contextmanager
 from functools import partial
@@ -75,10 +77,12 @@ INVENTORY = """async () => {
       const after = byId && lastId !== undefined ?
         ' WHERE id > ' + lastId : '';
       const result = await query('SELECT ' + projection + ' FROM ' + table + after +
-        ' ORDER BY ' + order + ' LIMIT 4096' + (byId ? '' : ' OFFSET ' + rows));
+        ' ORDER BY ' + order + ' LIMIT 32768' + (byId ? '' : ' OFFSET ' + rows));
       rows += result.rows.length;
-      if (result.rows.length) batches.push(await hash(result.rows));
-      if (result.rows.length < 4096) break;
+      // Amortize engine round trips while retaining the same canonical hash chunks.
+      for (let j = 0; j < result.rows.length; j += 4096)
+        batches.push(await hash(result.rows.slice(j, j + 4096)));
+      if (result.rows.length < 32768) break;
       if (byId) lastId = BigInt(result.rows.at(-1)[columns.indexOf('id')]);
     }
     tables[name] = {columns, rows, hash: await hash(batches)};
@@ -94,7 +98,34 @@ INVENTORY = """async () => {
 }"""
 
 
-def inspect(browser, url, path, stock):
+def digest(stream):
+    result = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        result.update(chunk)
+    return result.hexdigest()
+
+
+def check_members(capture, exported):
+    entries = json.loads((capture / "capture.json").read_text(encoding="utf-8"))["traces"]
+    originals = [(capture / entry["file"]).resolve() for entry in entries]
+    if any(not path.is_relative_to(capture.resolve()) for path in originals):
+        raise ValueError("Trace outside capture directory")
+    if len(originals) == 1:
+        with originals[0].open("rb") as source, exported.open("rb") as saved:
+            if digest(source) != digest(saved):
+                raise ValueError(f"Original bytes differ for {originals[0].name}")
+        return
+    with tarfile.open(exported) as archive:
+        members = json.load(archive.extractfile("perfetto_manifest.json"))["perfetto_manifest"]["files"]
+        for path, member in zip(originals, members, strict=True):
+            with path.open("rb") as source:
+                compressed = source.read(2) == b"\x1f\x8b"
+            with (gzip.open if compressed else open)(path, "rb") as source, archive.extractfile(member["path"]) as saved:
+                if digest(source) != digest(saved):
+                    raise ValueError(f"Original bytes differ for {path.name}")
+
+
+def inspect(browser, url, path, stock, exported=None):
     page = browser.new_page()
     try:
         page.goto(url)
@@ -103,12 +134,20 @@ def inspect(browser, url, path, stock):
             page.wait_for_function("window.app?.trace && !app.isLoadingTrace", timeout=120000)
             frame = page.main_frame
         else:
-            page.locator("#file").set_input_files(path)
+            page.locator("#captureFolder" if path.is_dir() else "#file").set_input_files(path)
             page.wait_for_function(
                 "document.querySelector('#nativeFrame iframe')?.contentWindow.serveutilTimeline",
                 timeout=120000,
             )
             frame = next(frame for frame in page.frames if "/perfetto/" in frame.url)
+            if exported is not None:
+                with page.expect_download(timeout=120000) as download:
+                    page.locator("#saveOriginal").click()
+                download.value.save_as(exported)
+                check_members(path, exported)
+        # All tracks are registered. Painting them while hashing the SQL tables
+        # competes with the trace engine on headless software renderers.
+        frame.add_style_tag(content="body { visibility: hidden !important; }")
         return frame.evaluate(INVENTORY)
     finally:
         page.close()
@@ -118,10 +157,15 @@ def verify(paths, directory):
     with TemporaryDirectory() as tmp, ZipFile(ROOT / "serveutil_viewer/vendor/perfetto-ui.zip") as archive:
         archive.extractall(tmp)
         with site(tmp) as upstream, site(directory) as viewer, sync_playwright() as pw:
-            browser = pw.chromium.launch()
+            browser = pw.chromium.launch(args=["--disable-gpu", "--disable-software-rasterizer"])
             for path in paths:
-                original = inspect(browser, upstream, path, stock=True)
-                adapted = inspect(browser, viewer, path, stock=False)
+                with TemporaryDirectory() as saved:
+                    exported = Path(saved) / "original-trace" if path.is_dir() else None
+                    adapted = inspect(browser, viewer, path, stock=False, exported=exported)
+                    original_path = exported or path
+                    original = inspect(browser, upstream, original_path, stock=True)
+                    with original_path.open("rb") as source:
+                        checksum = digest(source)
                 tables = original["tables"]
                 different = [name for name, table in tables.items() if adapted["tables"].get(name) != table]
                 if different:
@@ -130,11 +174,7 @@ def verify(paths, directory):
                     missing = Counter(original[key]) - Counter(adapted[key])
                     if missing:
                         raise ValueError(f"{path.name}: missing {key}: {dict(missing)}")
-                digest = hashlib.sha256()
-                with path.open("rb") as source:
-                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                        digest.update(chunk)
-                print(json.dumps(dict(file=path.name, sha256=digest.hexdigest(), tables=len(tables),
+                print(json.dumps(dict(file=path.name, sha256=checksum, tables=len(tables),
                                       nonempty=sum(table["rows"] > 0 for table in tables.values()),
                                       tracks=len(original["tracks"]), commands=len(original["commands"]),
                                       menu=len(original["menu"])), sort_keys=True), flush=True)
