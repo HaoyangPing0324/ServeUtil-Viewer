@@ -8,6 +8,8 @@ Open **Display** for activity grouping, depth, names and resource curve style. T
 
 The initial tree follows the original process and thread hierarchy. Enable **Group tracks by activity** to group the recorded tracks by category and toggle groups individually. Choose a rank or source to inspect one worker. **Depth** can show the outer two levels, any recorded level or the leaves. **Activity** narrows slice tracks to CPU operators, GPU work, communication or copies. Switch back to **All events** to restore them. The original trace bytes are available through **Save original**. Query the loaded recording through **SQL** or **Data explorer**.
 
+Open the timeline sidebar and choose **Overview** to inspect trace metadata and import errors, or **Metrics** to run Perfetto metrics on the selected source. A capture error appears beside the timeline title. Select it to see which worker or export was affected.
+
 ## Select an interval
 
 Drag across time and tracks. The handles snap to nearby slice boundaries. Hold **Alt** to place a free boundary. Click a slice to inspect its arguments and follow its incoming or outgoing flows. The lower panel shows the selection and applicable aggregate tables. Drag its top edge to change the height. Use **W/S** to zoom, **A/D** to pan and **F** to frame a selection. Use **Interval** to jump to a recorded serving step.
@@ -33,3 +35,5 @@ The default produces inference overview tracks. Full Chrome JSON export preserve
 ## Track and event validation
 
 The Qwen3-0.6B H20 capture contains 190,250 Chrome trace records. The same recording was opened in the pinned Perfetto UI and in ServeUtil Viewer. Queries in the two browsers returned matching hashes for 135,972 slices (including timestamps, original IDs, parents and depths), 2,279,945 argument records and 26,609 flows. All 12 original track entries retained their names, identifiers and ancestor paths in the default layout. ServeUtil added 74 resource and analysis track entries. The public example uses anonymized metadata and event arguments.
+
+To compare a recording yourself, build the web viewer with `python packaging/site.py`, install Playwright and Chromium, then run `python packaging/verify_parity.py TRACE` in the Viewer checkout. The check opens the same file in both UIs and compares the original SQL tables and views, track paths, commands, default shortcuts and current-trace menu entries. Two counters measure the time each browser spends importing the file. Only their timing values are normalized.

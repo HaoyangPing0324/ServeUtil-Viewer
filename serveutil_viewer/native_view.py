@@ -16,7 +16,7 @@ from zipfile import ZipFile
 
 
 def workspace_assets(archive):
-    """Register the serving plugin without replacing any upstream UI component."""
+    """Adapt the pinned timeline for viewing local inference recordings."""
     name = "frontend_bundle.js"
     original = archive.read(name)
     registration = b"plugins.forEach((p) => pluginManager.registerPlugin(p, false));"
@@ -27,8 +27,22 @@ def workspace_assets(archive):
         registration,
         b"\n".join((registration, plugin, b"pluginManager.registerPlugin(ServeUtilPlugin);")),
     )
-    # This local application has no remote extension server or analytics endpoint.
-    bundle = bundle.replace(b"new PerfettoUiEmbedder()", b"new DefaultEmbedder()")
+    # Embedded mode provides the messaging transport. The upstream standalone
+    # sidebar and trace import diagnostics are useful in this mode as well.
+    changes = (
+        (b"new PerfettoUiEmbedder()", b"new DefaultEmbedder()"),
+        (b"disabled: this.embeddedMode,", b"disabled: false,"),
+        (b"hidden: this.initialRouteArgs.hideSidebar", b"hidden: this.initialRouteArgs.hideSidebar ?? this.embeddedMode"),
+        (b"Object.keys(SIDEBAR_SECTIONS).map", b'["current_trace","convert_trace","settings"].map'),
+        # Import sets the initial route after plugins register. A click before
+        # that point would be silently redirected back to the timeline.
+        (b'if (AppImpl.instance.embeddedMode) return;', b'if (AppImpl.instance.isLoadingTrace) return;'),
+        (b'`img[src=${assetSrc("assets/brand.png")}].pf-sidebar__brand`', b'"strong", "ServeUtil Viewer"'),
+    )
+    for upstream, replacement in changes:
+        if bundle.count(upstream) != 1:
+            raise ValueError(f"Unexpected sidebar or embedder in the pinned UI: {upstream!r}")
+        bundle = bundle.replace(upstream, replacement)
 
     manifest = json.loads(archive.read("manifest.json"))
     manifest["resources"][name] = "sha256-" + base64.b64encode(hashlib.sha256(bundle).digest()).decode()

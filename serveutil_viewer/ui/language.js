@@ -41,7 +41,9 @@ const uiChinese = {
   "Timeline":"时间线", "Compute":"计算", "Copy":"拷贝", "Opportunity":"优化机会", "Opportunities":"优化机会",
   "Click to inspect · Drag to select · Shift + drag to pan":"点击查看详情 · 拖动选区 · Shift 加拖动平移", "Communication paths":"通信路径", "KV transfers":"KV 传输",
   "Resources in selection":"选区资源", "Optimization opportunities":"优化机会", "Selection details":"选区详情",
-  "Select an event, sample or highlighted interval.":"选择事件、样本或标记区间。", "Capture and metric availability":"采集详情与可用指标",
+  "Select an event, sample or highlighted interval.":"选择事件、样本或标记区间。",
+  "Incomplete capture":"采集中断", "Collection error":"采集错误", "Trace export failed":"Trace 导出失败",
+  "Calibration failed":"校准失败", "Unreadable trace":"无法读取 trace", "Missing GPU activity":"缺少 GPU 活动",
   "Repeated GPU gap":"重复 GPU 空档", "Exposed communication":"未与计算重叠的通信", "Sustained bandwidth pressure":"持续带宽压力",
   "No matching opportunities in this interval.":"此区间内无匹配的优化机会。", "Focus operation":"定位操作",
   "Selection mean":"选区均值", "Covered time":"覆盖时长", "Measured reference":"实测参考值", "Device":"设备",
@@ -118,7 +120,7 @@ applyViewerLanguage();
 let translationQueued = false;
 new MutationObserver((changes) => {
   if (!viewerChinese || translationQueued || !changes.some(c =>
-    c.type === "childList" && c.target.nodeType === Node.ELEMENT_NODE && !c.target.closest("#metadata, #nativeFrame")
+    c.type === "childList" && c.target.nodeType === Node.ELEMENT_NODE && !c.target.closest("#nativeFrame")
   )) return;
   translationQueued = true;
   queueMicrotask(() => { translationQueued = false; translateControls(); });

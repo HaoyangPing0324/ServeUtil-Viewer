@@ -237,11 +237,8 @@ summary {
   cursor: pointer;
   font-weight: 600;
 }
-pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 12px;
-}
+#captureIssue {color:#844300;border-color:#c6a071}
+#captureIssue::before {content:"⚠";margin-inline-end:0.35em}
 [hidden] {
   display: none !important;
 }

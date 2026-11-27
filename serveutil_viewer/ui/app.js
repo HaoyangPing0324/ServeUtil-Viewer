@@ -77,6 +77,23 @@ function visibleTrace(t) {
     (!$("rank").value || t.rank === $("rank").value)
   );
 }
+function hardwareInTraces(series, traces) {
+  return traces.some(trace =>
+    (series.node ?? null) === (trace.node ?? null) &&
+    (!/^(GPU|MIG)-/.test(series.device) || !trace.devices?.length ||
+      trace.devices.includes(series.device))
+  );
+}
+function findingInTraces(finding, traces, hardware) {
+  if (finding.scope && finding.metric)
+    return hardware.some(series =>
+      (series.node ?? null) === (finding.node ?? null) &&
+      series.device === finding.device && series.name === finding.metric &&
+      series.source === finding.source
+    );
+  return traces.some(trace => trace.rank === finding.rank &&
+    (!finding.node || trace.node === finding.node));
+}
 function repopulateRanks() {
   const previous = $("rank").value;
   $("rank").replaceChildren();
@@ -209,6 +226,33 @@ function operationCurves(trace) {
   for (const curve of result.values()) curve.points.sort((a,b) => a[0] - b[0]);
   return [...result.values()];
 }
+function showCaptureIssue(traces) {
+  const button = $("captureIssue");
+  const issues = new Map();
+  function add(label, reason) {
+    if (!reason) return;
+    if (!issues.has(label)) issues.set(label, new Set());
+    issues.get(label).add(reason);
+  }
+  if (report?.status === "failed")
+    add("Incomplete capture", report.error || "Recording stopped early.");
+  for (const error of report?.collection_errors || []) add("Collection error", error);
+  for (const warning of report?.export_warnings || [])
+    add("Trace export failed", warning.file + " · " + warning.error);
+  add("Calibration failed", report?.calibration_error);
+  for (const t of traces) {
+    const source = rankLabel(t.rank) + " · " + t.file + " · ";
+    if (t.parse_error) add("Unreadable trace", source + t.parse_error);
+    if (t.device_activity_unavailable) add("Missing GPU activity", source + t.device_activity_unavailable);
+  }
+  button.hidden = !issues.size;
+  button.onclick = null;
+  if (!issues.size) return;
+  const [first] = issues.keys();
+  button.textContent = first;
+  button.onclick = () => details(uiText(first),
+    Object.fromEntries([...issues].map(([label, reasons]) => [uiText(label), [...reasons].join("\n")])));
+}
 function load(data) {
   if (data?.schema !== "serveutil.report/1")
     throw Error("Choose a ServeUtil report (.html or report JSON).");
@@ -315,18 +359,6 @@ function load(data) {
     fmt(bounds[1] - bounds[0]) +
     " · " +
     (data.aligned ? "capture time" : "independent trace origins");
-  if (data.status === "failed") {
-    $("summary").textContent +=
-      " · Incomplete capture — see collection details";
-  }
-  if (data.traces.some((t) => t.native_only))
-    $("summary").textContent += " · See original tracks in the view selector";
-  if (data.traces.some((t) => t.parse_error))
-    $("summary").textContent +=
-      " · Unreadable original trace (see collection details)";
-  if (data.traces.some((t) => t.device_activity_unavailable))
-    $("summary").textContent +=
-      " · Missing device activity (see collection details)";
   if (Object.keys(data.timing || {}).length > 1) {
     const worst = Math.max(
       ...Object.values(data.timing).map((x) => x.max_error_us),
@@ -334,38 +366,7 @@ function load(data) {
     $("summary").textContent +=
       " · Clock uncertainty up to ±" + fmt(worst) + " per host";
   }
-  $("metadata").textContent = JSON.stringify(
-    {
-      engine: data.engine,
-      status: data.status,
-      error: data.error || undefined,
-      collectionErrors: data.collection_errors?.length
-        ? data.collection_errors
-        : undefined,
-      unreadableTraces: data.traces
-        .filter((t) => t.parse_error)
-        .map((t) => ({ file: t.file, rank: t.rank, reason: t.parse_error })),
-      missingDeviceActivity: data.traces
-        .filter((t) => t.device_activity_unavailable)
-        .map((t) => ({
-          rank: t.rank,
-          file: t.file,
-          reason: t.device_activity_unavailable,
-        })),
-      aligned: data.aligned,
-      clockAlignment: data.alignment_note,
-      telemetry: data.telemetry,
-      calibration: data.baselines,
-      calibrationError: data.calibration_error,
-      kvTransferMetrics: data.kv_metrics,
-      upstreamAnalysis: data.traces
-        .filter((t) => Object.keys(t.upstream || {}).length)
-        .map((t) => ({ rank: t.rank, ...t.upstream })),
-      files: data.traces.map((t) => t.file),
-    },
-    null,
-    2,
-  );
+  showCaptureIssue(data.traces);
   $("png").disabled = false;
   refresh();
   if (!originals.some(s=>s.kind==="trace" || s.kind==="auxiliary")) {
@@ -457,18 +458,11 @@ function refresh() {
         }
       }
   }
-  const selected = report.traces.find((t) => t.rank === rank);
-  const hw = report.hardware.filter((c) => {
-    if ($("node").value && c.node !== $("node").value) return false;
-    if (!selected) return true;
-    if (c.node && c.node !== selected.node) return false;
-    const deviceMetric = /^(GPU|MIG)-/.test(c.device);
-    return (
-      !deviceMetric ||
-      !selected.devices?.length ||
-      selected.devices.includes(c.device)
-    );
-  });
+  const visibleTraces = report.traces.filter(visibleTrace);
+  const hw = report.hardware.filter(c =>
+    (!$("node").value || c.node === $("node").value) &&
+    (!rank || hardwareInTraces(c, visibleTraces))
+  );
   if (["hierarchy","overview", "hardware", "communication"].includes(mode))
     for (const c of hw) {
       if (mode === "communication" && !/^(rdma|netdev|nvlink|pcie)\./.test(c.metric)) continue;
@@ -510,20 +504,7 @@ function refresh() {
         });
       }
     }
-  const visibleTraces = report.traces.filter(visibleTrace);
-  const scopedFindings = report.findings.filter((e) => {
-    if (e.scope && e.metric)
-      return hw.some(
-        (series) =>
-          (series.node ?? null) === (e.node ?? null) &&
-          series.device === e.device &&
-          series.name === e.metric &&
-          series.source === e.source,
-      );
-    return visibleTraces.some(
-      (t) => t.rank === e.rank && (!e.node || t.node === e.node),
-    );
-  });
+  const scopedFindings = report.findings.filter(e => findingInTraces(e, visibleTraces, hw));
   items = scopedFindings.filter(e => e.ts < windowEnd && e.ts + e.dur > windowStart);
   if (items.length)
     groups.set("opportunities", {
@@ -1508,6 +1489,7 @@ $("node").onchange = () => {
   resetSelection();
   repopulateRanks();
   if (!nativePanel.hidden) openNative();
+  else if (report) showCaptureIssue(report.traces.filter(visibleTrace));
   if (["rank", "local_utc"].includes($("clock").value))
     $("clock").value = "capture";
   updateIntervals();
@@ -1516,6 +1498,7 @@ $("node").onchange = () => {
 $("rank").onchange = () => {
   resetSelection();
   if (!nativePanel.hidden) openNative();
+  else if (report) showCaptureIssue(report.traces.filter(visibleTrace));
   if (!$("rank").value && ["rank", "local_utc"].includes($("clock").value))
     $("clock").value = "capture";
   if (
@@ -1700,6 +1683,16 @@ async function portableFile(file) {
   const data = await unpack(await new Response(stream()).text());
   return data?.schema === "serveutil.report/1" ? data : null;
 }
+async function openEmbeddedSources(sources) {
+  const folder = sources.every(item => item.kind === "folder");
+  const files = await Promise.all(sources.map(async item => {
+    const file = new File([await originalBlob(item)], item.name);
+    if (folder) Object.defineProperty(file, "webkitRelativePath", {value:"capture/"+item.relative_path});
+    return file;
+  }));
+  if (folder) await openCaptureFiles(files);
+  else await openFiles(files);
+}
 async function openOriginalFile() {
   resetSelection();
   report = null;
@@ -1730,9 +1723,12 @@ async function openFiles(files) {
       try {
         const html = await file.text();
         const data = await importFile(file);
-        setOriginals(rawSourcesIn(html));
-        if (data) load(data);
-        else await openOriginalFile();
+        const embedded = rawSourcesIn(html);
+        if (data) {
+          setOriginals(embedded);
+          load(data);
+        } else if (embedded.length) await openEmbeddedSources(embedded);
+        else throw Error("This HTML file has no report or trace attached.");
       } catch (err) {
         status.textContent = err.message;
       }
@@ -1957,16 +1953,8 @@ new ResizeObserver(draw).observe(canvas.parentElement);
 unpack($("capture-data").textContent)
   .then(async (initial) => {
     if (initial) load(initial);
-    else if (originals.length) {
-      const folder = originals.every(item => item.kind === "folder");
-      const files = await Promise.all(originals.map(async item => {
-        const file = new File([await originalBlob(item)], item.name);
-        if (folder) Object.defineProperty(file, "webkitRelativePath", {value:"capture/"+item.relative_path});
-        return file;
-      }));
-      if (folder) await openCaptureFiles(files);
-      else await openFiles(files);
-    }
+    else if (originals.length) await openEmbeddedSources(originals);
+
   })
   .catch((err) => {
     $("importStatus").textContent = "Unable to read capture: " + err.message;

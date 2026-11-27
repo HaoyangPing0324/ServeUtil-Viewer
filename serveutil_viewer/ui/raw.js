@@ -139,6 +139,9 @@ window.addEventListener("message", (e) => {
 });
 async function openNative(preferredRank = true) {
   const generation = ++nativeGeneration;
+  nativeFrame?.remove();
+  nativeFrame = undefined;
+  pendingSource = undefined;
 
   nativePanel.hidden = false;
   document.body.classList.add("full-trace");
@@ -167,6 +170,7 @@ async function openNative(preferredRank = true) {
     originals[Number(nativeSources.value)]?.kind === "unavailable"
       ? undefined
       : originals[Number(nativeSources.value)];
+  showCaptureIssue((src?.members || [src]).map(sourceTrace).filter(Boolean));
   document.getElementById("rawClockNote").textContent = src?.members?.some(
     (s) => s.epoch == null,
   )
@@ -200,7 +204,6 @@ async function openNative(preferredRank = true) {
   nativeStatus.textContent = src
     ? "Opening " + src.title + "…"
     : "This report has no original trace attached. Import the original trace file here.";
-  nativeFrame?.remove();
   // Each iframe owns its plugin DOM and its renderer's cached element state.
   const controls = document.getElementById("servingControls");
   controls?.replaceWith(controls.cloneNode(false));
@@ -241,7 +244,7 @@ nativeSources.onchange = () => {
   if (report && src) {
     $("node").value=src.node || "";
     repopulateRanks();
-    $("rank").value=["trace","cycles"].includes(src.kind) ? src.rank ?? "" : "";
+    $("rank").value=["trace","variant","cycles"].includes(src.kind) ? src.rank ?? "" : "";
     updateIntervals(); refresh();
   }
   openNative(false);
@@ -441,22 +444,22 @@ window.serveutilMeasurements = () => {
   const offset=nativeOffset();
   if (offset == null) return [];
   const src=originals[Number(nativeSources.value)], members=src.members || [src];
-  const traces=new Set();
+  const matched=new Set();
   for (const source of members) {
     const t=sourceTrace(source);
-    if (t) traces.add(t);
+    if (t) matched.add(t);
   }
-  const curves=[...traces].flatMap(t=>t.curves || []);
-  const nodes=new Set([...traces].map(t=>t.node??null));
-  curves.push(...report.hardware.filter(c=>nodes.has(c.node??null)));
-  const ranks=new Set([...traces].map(t=>t.rank));
+  const traces=[...matched];
+  const curves=traces.flatMap(t=>t.curves || []);
+  const hardware=report.hardware.filter(c=>src.kind==="global" || hardwareInTraces(c,traces));
+  curves.push(...hardware);
   const result=curves.filter(c=>c.points.length).map(c=>({
     name:c.label || c.name+" · "+deviceLabel(c), unit:c.unit, source:c.source,
     baseline:c.baseline?.value, category:c.unit==="GB/s" ? "bandwidth" : "compute",
     points:c.points.map(([end,value,start])=>[
       microsecondsToNs(start??end)+offset,microsecondsToNs(end)+offset,value]),
   }));
-  const findings=(report.findings||[]).filter(f=>(f.rank==null || ranks.has(f.rank)) && (!f.node || nodes.has(f.node)));
+  const findings=(report.findings||[]).filter(f=>findingInTraces(f,traces,hardware));
   if (findings.length) result.push({name:"Optimization opportunities",category:"findings",
     points:findings.map(f=>[microsecondsToNs(f.ts)+offset,microsecondsToNs(f.ts+f.dur)+offset,null,f.name,f.reason])});
   return result;

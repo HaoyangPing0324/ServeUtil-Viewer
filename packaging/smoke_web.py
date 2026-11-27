@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 from playwright.sync_api import sync_playwright
 from native_trace import BINARY_TRACE
+from serveutil_viewer.report import render
 
 
 def verify_sql(page, sql, expected):
@@ -20,7 +21,6 @@ def verify_sql(page, sql, expected):
         """() => document.querySelector("#nativeFrame iframe")?.contentWindow.serveutilTimeline""",
         timeout=90000,
     )
-    frame.locator("canvas").first.wait_for(timeout=90000)
     page.locator("#servingControls").get_by_role("button", name="SQL", exact=True).click()
     editor = frame.locator(".cm-content")
     editor.fill(sql)
@@ -85,6 +85,21 @@ def verify_full_workspace(page):
     verify_sql(
         page, "select name || ' lasted ' || dur from slice", "Binary slice lasted 3000"
     )
+
+    # A partially readable recording retains its valid events and the native
+    # import diagnostic. Users can inspect the error without running SQL.
+    page.locator("#file").set_input_files({
+        "name": "incomplete-counter.json", "mimeType": "application/json",
+        "buffer": json.dumps({"traceEvents": [
+            {"ph": "X", "ts": 10, "dur": 2, "pid": 1, "tid": 1, "name": "recorded op"},
+            {"ph": "C", "ts": 25, "pid": 1, "tid": 1, "args": {"value": "missing"}},
+        ]}).encode(),
+    })
+    frame = page.frame_locator("#nativeFrame iframe")
+    frame.locator(".pf-topbar__error-box button").click()
+    frame.locator(".pf-trace-info-page__header-title").wait_for()
+    verify_sql(page, "SELECT name || '=' || value FROM stats WHERE name='json_parser_failure'",
+               "json_parser_failure=1")
 
 
 def verify_capture_cycles(page):
@@ -169,6 +184,16 @@ def verify_capture_cycles(page):
         open_folder()
         assert page.evaluate("report.timing.migration_test") == 123
         (root / "report.json").unlink()
+        # Open the same pre-report capture through its portable HTML attachment.
+        portable = render(root)
+        page.goto(page.url)
+        page.locator("#file").set_input_files({
+            "name": "cycles.html", "mimeType": "text/html", "buffer": portable.encode()
+        })
+        page.wait_for_function("report?.engine === 'torch' && report.traces.length === 3")
+        assert page.evaluate("report.time_origin_unix_ns") == str(base + 20_100)
+        verify_sql(page, "select 'counter samples ' || count(*) from counter", "counter samples 3")
+
         entries[2]["node"] = "uncalibrated"
         open_folder()
         assert not page.evaluate("report.aligned")
@@ -228,8 +253,32 @@ def verify_device_finding_scope(page):
         page.locator("#rank").select_option(rank)
         assert page.locator("#issues button").count() == count
 
+    # Inspect the same selection in native Trace Processor, including a rank
+    # that has neither the GPU counter nor the device-scoped finding.
+    for rank, count in (("0", 2), ("1", 0), ("", 2)):
+        page.locator("#rank").select_option(rank)
+        verify_sql(page,
+            "select 'resource tables ' || count(*) from sqlite_master "
+            "where name in ('serveutil_samples','serveutil_series')",
+            f"resource tables {2 if count else 0}")
+        if count:
+            verify_sql(page, "select 'visible series ' || count(*) from serveutil_series", "visible series 2")
+
     page.locator("#rank").select_option("0")
     assert "GPU-a" in page.locator("#issues button").inner_text()
+    report["engine"] = "missing device activity"
+    report["traces"][1]["device_activity_unavailable"] = "No CUDA kernels recorded."
+    page.locator("#file").set_input_files({
+        "name": "partial.json", "mimeType": "application/json", "buffer": json.dumps(report).encode()
+    })
+    page.wait_for_function("report.engine === 'missing device activity'")
+    page.locator("#rank").select_option("1")
+    page.get_by_role("button", name="Missing GPU activity").click()
+    assert "No CUDA kernels recorded." in page.locator("#details").inner_text()
+    page.locator("#closeDetails").click()
+    page.locator("#rank").select_option("0")
+    assert page.locator("#captureIssue").is_hidden()
+    del report["traces"][1]["device_activity_unavailable"]
     # All 45 observations remain reachable even when they share a label.
     report["findings"] = [dict(name="Repeated GPU gap", rank="0", device="0",
                                 ts=0, dur=i / 2) for i in range(1, 46)]
@@ -437,6 +486,7 @@ def verify_unified_workspace(page):
     frame.locator('.pf-track[ref="CPU"]').wait_for(state="detached")
     lane = frame.locator('.pf-track[ref*="thread 1 (python3)"] > .pf-track__header > .pf-track__canvas').last
     lane.scroll_into_view_if_needed()
+    assert page.locator("#captureIssue").is_hidden()
     box = lane.bounding_box()
     offset = {"x": 35, "y": box["height"] / 2}
     lane.hover(position=offset)
@@ -465,6 +515,16 @@ def verify_unified_workspace(page):
             fit.click()
         page.wait_for_function(fitted)
     assert frame.get_by_text("Current Selection",exact=True).is_visible()
+
+    frame.get_by_title("Show sidebar", exact=True).click()
+    sidebar = frame.locator("nav.pf-sidebar")
+    sidebar.locator('a[href="#!/info"]').click()
+    frame.locator(".pf-trace-info-page__header-title").wait_for()
+    sidebar.locator('a[href="#!/metrics"]').click()
+    frame.locator(".pf-metrics-page").wait_for()
+    sidebar.locator('a[href="#!/viewer"]').click()
+    frame.locator(".pf-track__canvas").first.wait_for()
+    sidebar.get_by_title("Hide sidebar", exact=True).click()
 
 
 def verify(site):
