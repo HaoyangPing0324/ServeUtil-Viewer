@@ -30,11 +30,20 @@ function setOriginals(sources) {
       members,
     });
     const cyclesByRank = new Map();
+    const acrossNodes = new Map();
     for (const source of members) {
-      if (source.rank == null || source.kind !== "trace") continue;
+      if (source.rank == null) continue;
       const key = JSON.stringify([source.node, source.rank]);
       if (!cyclesByRank.has(key)) cyclesByRank.set(key, []);
       cyclesByRank.get(key).push(source);
+      if (!acrossNodes.has(source.rank)) acrossNodes.set(source.rank, []);
+      acrossNodes.get(source.rank).push(source);
+    }
+    for (const [rank, sources] of acrossNodes) {
+      if (new Set(sources.map(s => s.node)).size > 1) {
+        groups.push({kind: "rank", rank, members: sources, name: "rank-traces.tar",
+          title: rank + " · all nodes"});
+      }
     }
     for (const cycles of cyclesByRank.values()) {
       if (cycles.length < 2) continue;
@@ -151,7 +160,7 @@ async function openNative(preferredRank = true) {
     const i = originals.findIndex(
       (r) =>
         r.rank === selected &&
-        (r.kind === "cycles" || r.kind === "trace") &&
+        (r.kind === "rank" || r.kind === "cycles" || r.kind === "trace" || r.kind === "auxiliary") &&
         (!document.getElementById("node")?.value ||
           r.node === document.getElementById("node").value),
     );
@@ -159,7 +168,7 @@ async function openNative(preferredRank = true) {
   } else if (preferredRank && document.getElementById("node")?.value) {
     const node = document.getElementById("node").value;
     const i = originals.findIndex(
-      (s) => s.node === node && (s.kind === "node" || s.kind === "trace"),
+      (s) => s.node === node && (s.kind === "node" || s.kind === "trace" || s.kind === "auxiliary"),
     );
     if (i >= 0) nativeSources.value = String(i);
   } else if (preferredRank) {
@@ -248,7 +257,7 @@ nativeSources.onchange = () => {
   if (report && src) {
     $("node").value=src.node || "";
     repopulateRanks();
-    $("rank").value=["trace","variant","cycles"].includes(src.kind) ? src.rank ?? "" : "";
+    $("rank").value=["trace","variant","export","cycles","rank","auxiliary"].includes(src.kind) ? src.rank ?? "" : "";
     updateIntervals(); refresh();
   }
   openNative(false);
@@ -293,6 +302,11 @@ function tarHeader(name, size) {
   );
   return header;
 }
+function clockAnchor(members) {
+  return members.reduce((anchor, source) =>
+    source.epoch != null && (!anchor || BigInt(source.epoch) < BigInt(anchor.epoch))
+      ? source : anchor, undefined);
+}
 async function traceArchive(members) {
   const parts = [],
     files = [],
@@ -304,12 +318,7 @@ async function traceArchive(members) {
       blob,
       new Uint8Array((512 - (blob.size % 512)) % 512),
     );
-  let anchor;
-  if (members.every((s) => s.epoch != null)) {
-    anchor = members.reduce((a, b) =>
-      BigInt(a.epoch) <= BigInt(b.epoch) ? a : b,
-    );
-  }
+  const anchor = clockAnchor(members);
   // Trace Processor applies clock and machine overrides to trace members.
   // An additional gzip envelope makes a member a nested archive upstream.
   const contents = new Map();
@@ -337,7 +346,7 @@ async function traceArchive(members) {
     if (machines.has(machine)) machine += " · " + (i + 1);
     machines.add(machine);
     const entry = { path, machine: { name: machine } };
-    if (anchor && s !== anchor) {
+    if (s.epoch != null && s !== anchor) {
       const offset = BigInt(s.epoch) - BigInt(anchor.epoch);
       if (offset > BigInt(Number.MAX_SAFE_INTEGER))
         throw Error(
@@ -387,7 +396,7 @@ function reportSources(data) {
 }
 const microsecondsToNs = value => BigInt(Math.round(value * 1000));
 function sourceTrace(source) {
-  if (!source || !report || !["trace","variant"].includes(source.kind)) return;
+  if (!source || !report || !["trace","variant","export"].includes(source.kind)) return;
   return source.trace || report.traces.find(t =>
     (source.rank == null || t.rank === source.rank) && t.node == source.node &&
     (source.sourcePath && t.source_path ? t.source_path === source.sourcePath : t.file === source.name)
@@ -398,6 +407,11 @@ function sourceOffsetNs(source) {
   const t = sourceTrace(source);
   if (!t) return;
   const origin = microsecondsToNs(t.rank_origin_us || 0);
+  if (source.kind === "export") {
+    if (source.rawEpoch != null && t.rank_origin_unix_ns != null)
+      return BigInt(t.rank_origin_unix_ns) - origin - BigInt(source.rawEpoch);
+    return;
+  }
   if (source.kind === "variant") {
     if (t.rank_origin_unix_ns != null) return BigInt(t.rank_origin_unix_ns) - origin;
     return;
@@ -409,8 +423,8 @@ function sourceOffsetNs(source) {
 function nativeOffset() {
   const src=originals[Number(nativeSources.value)];
   if (!src?.members) return sourceOffsetNs(src);
-  if (!src.members.every(s=>s.epoch!=null)) return;
-  const anchor=src.members.reduce((a,b)=>BigInt(a.epoch)<=BigInt(b.epoch)?a:b);
+  const anchor=clockAnchor(src.members);
+  if (!anchor) return;
   if (anchor.derived) return 0n;
   if (report?.aligned && report.time_origin_unix_ns != null)
     return BigInt(report.time_origin_unix_ns)-BigInt(anchor.epoch);

@@ -257,6 +257,14 @@ function load(data) {
   if (data?.schema !== "serveutil.report/1")
     throw Error("Choose a ServeUtil report (.html or report JSON).");
   report = data;
+  if (data.aligned) {
+    // Older standalone reports store worker clocks in the compressed report
+    // payload, while their original attachments carry only the source path.
+    for (const source of originals) {
+      if (source.kind === "trace" && source.epoch == null)
+        source.epoch = sourceTrace(source)?.source_epoch_ns;
+    }
+  }
   resetSelection();
   for (const t of data.traces) {
     if (
@@ -1661,6 +1669,14 @@ async function importFile(file, metadataOnly = false) {
     URL.revokeObjectURL(url);
   }
 }
+async function jsonClock(file) {
+  try {
+    return (await importFile(file, true)).traces[0]?.raw_epoch;
+  } catch (_) {
+    // Keep the original for native import and its own diagnostics.
+    return undefined;
+  }
+}
 async function portableFile(file) {
   const stream = () =>
     /\.gz$/i.test(file.name)
@@ -1832,10 +1848,15 @@ async function openCaptureFiles(picked) {
         kind: entry.auxiliary ? "auxiliary" : "trace",
       };
       sources.push(source);
-      if (entry.native_binary) {
-        const binary=byPath.get(entry.native_binary.replaceAll("\\","/"));
-        if (!binary) throw Error("Missing capture file: " + entry.native_binary);
-        sources.push({...fileOriginal(binary),rank,node:entry.node,kind:"variant",sourcePath:entry.file,title:rank+" · "+binary.name});
+      const variants = (entry.native_exports || []).map(path => [path, "export"]);
+      if (entry.native_binary) variants.unshift([entry.native_binary, "variant"]);
+      for (const [path, kind] of variants) {
+        const file = byPath.get(path.replaceAll("\\", "/"));
+        if (!file) throw Error("Missing capture file: " + path);
+        const variant = {...fileOriginal(file), rank, node:entry.node, kind,
+          sourcePath:entry.file, title:rank+" · "+file.name};
+        if (kind === "export") variant.rawEpoch = await jsonClock(file);
+        sources.push(variant);
       }
       const clock = clocks.get(entry.node);
       const knownClock =
@@ -1843,11 +1864,12 @@ async function openCaptureFiles(picked) {
         (Number.isSafeInteger(clock?.uncertainty_ns) &&
           Number.isSafeInteger(clock?.offset_ns));
       if (entry.auxiliary) {
-        const auxiliary = (await importFile(f, true)).traces[0];
-        if (auxiliary?.raw_epoch != null && knownClock)
-          source.epoch = String(
-            BigInt(auxiliary.raw_epoch) + BigInt(clock?.offset_ns ?? 0),
-          );
+        // The clock hint is optional. Native auxiliary inputs can be protobuf,
+        // ftrace, or another format handled directly by Trace Processor.
+        if (knownClock && /\.json(?:\.gz)?$/i.test(f.name)) {
+          const epoch = await jsonClock(f);
+          if (epoch != null) source.epoch = String(BigInt(epoch) + BigInt(clock?.offset_ns ?? 0));
+        }
         continue;
       }
       if (data) {
@@ -1866,7 +1888,6 @@ async function openCaptureFiles(picked) {
           try {
             worker = (await importFile(f)).traces[0];
           } catch (err) {
-            if (!entry.native_output && manifest.engine !== "torch") throw err;
             worker = { parse_error: err.message, events: [], counters: [] };
           }
         }
@@ -1891,7 +1912,12 @@ async function openCaptureFiles(picked) {
       }
     }
     if (!data) {
-      if (!traces.length) throw Error("No worker traces found in capture.");
+      if (!traces.length) {
+        if (!sources.length) throw Error("No traces found in capture.");
+        setOriginals(sources);
+        await openOriginalFile();
+        return;
+      }
       const timed = epochs.filter(
         (_, i) => !traces[i].native_only && !traces[i].parse_error,
       );

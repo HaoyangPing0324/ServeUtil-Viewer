@@ -56,3 +56,32 @@ class PortableReportTests(unittest.TestCase):
             file.write_bytes(gzip.compress(b'{"traceEvents":[]}'))
             item, = from_html(render(file))
             self.assertEqual(base64.b64decode(item["payload"]),file.read_bytes())
+
+    def test_capture_with_auxiliary_binary_and_alternate_writer(self):
+        from serveutil_viewer.originals import from_html
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = b'{"traceEvents":[]}'
+            alternate = b'{"baseTimeNanoseconds":1700000000000000001,"traceEvents":[]}'
+            auxiliary = gzip.compress(b"\x0a\x02\x40\x01")
+            (root / "primary.json").write_bytes(original)
+            (root / "writer.json").write_bytes(alternate)
+            (root / "aux.pftrace.gz").write_bytes(auxiliary)
+            manifest = {"traces": [
+                {"rank": "0", "file": "primary.json", "native_exports": ["writer.json"]},
+                {"rank": "0", "file": "aux.pftrace.gz", "auxiliary": True},
+            ]}
+            (root / "capture.json").write_text(json.dumps(manifest))
+            raw_folder = from_html(render(root))
+            self.assertEqual([s["relative_path"] for s in raw_folder],
+                             ["capture.json", "primary.json", "writer.json", "aux.pftrace.gz"])
+            render_data({"schema": "serveutil.report/1", "traces": [], "note": "x" * 1_100_000},
+                        root / "report.html")
+            primary, variant, auxiliary_source = from_html(render(root))
+            self.assertEqual(primary["kind"], "trace")
+            self.assertEqual(variant["kind"], "export")
+            self.assertEqual(variant["rawEpoch"], "1700000000000000001")
+            self.assertEqual(gzip.decompress(base64.b64decode(variant["payload"])), alternate)
+            self.assertEqual(auxiliary_source["kind"], "auxiliary")
+            self.assertEqual(base64.b64decode(auxiliary_source["payload"]), auxiliary)

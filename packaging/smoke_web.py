@@ -207,6 +207,53 @@ def verify_capture_cycles(page):
         assert page.locator("#clock option[value=local_utc]").count() == 1
 
 
+def verify_rank_across_nodes(page):
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        entries = []
+        for node, rank in (("prefill", "0"), ("decode", "0"), ("decode", "1")):
+            name = f"{node}-{rank}.json"
+            event = dict(ph="X", cat="cpu_op", ts=10, dur=1, pid=1, tid=1, name=f"worker-{node}-{rank}")
+            (root / name).write_text(json.dumps({"baseTimeNanoseconds": 1_760_000_000_000_000_001,
+                                                "traceEvents": [event]}))
+            entries.append(dict(file=name, rank=rank, node=node))
+        (root / "transport.pftrace.gz").write_bytes(gzip.compress(BINARY_TRACE))
+        entries.append(dict(file="transport.pftrace.gz", rank="0", node="decode", auxiliary=True))
+        alternate = {"baseTimeNanoseconds": 1_760_000_000_000_002_001,
+                     "traceEvents": [dict(ph="X", cat="cpu_op", ts=8, dur=1, pid=1, tid=1, name="annotated prefill")]}
+        (root / "annotated.json").write_text(json.dumps(alternate))
+        entries[0]["native_exports"] = ["annotated.json"]
+        nodes = [dict(name=node, clock=dict(offset_ns=offset, uncertainty_ns=1))
+                 for node, offset in (("prefill", 0), ("decode", 3000))]
+        (root / "capture.json").write_text(json.dumps(dict(engine="sglang", traces=entries, nodes=nodes)))
+        page.goto(page.url)
+        page.locator("#captureFolder").set_input_files(root)
+        sql = "SELECT 'selected ' || group_concat(name, ',') FROM (SELECT name FROM slice ORDER BY name)"
+        all_events = "selected Binary slice,worker-decode-0,worker-decode-1,worker-prefill-0"
+        verify_sql(page, sql, all_events)
+        with page.expect_download() as download:
+            page.locator("#saveOriginal").click()
+        with tarfile.open(download.value.path()) as archive:
+            members = json.load(archive.extractfile("perfetto_manifest.json"))["perfetto_manifest"]["files"]
+            assert members[1]["clocks"]["offset_ns"] == 3000
+            assert members[2]["clocks"]["sync_to"]["file"] == members[0]["path"]
+            assert "clocks" not in members[3]
+            assert archive.extractfile(members[3]["path"]).read() == BINARY_TRACE
+        page.locator("#rank").select_option("0")
+        verify_sql(page, sql, "selected Binary slice,worker-decode-0,worker-prefill-0")
+        page.locator("#node").select_option("decode")
+        verify_sql(page, sql, "selected Binary slice,worker-decode-0")
+        page.locator("#node").select_option("")
+        page.locator("#rank").select_option("")
+        verify_sql(page, sql, all_events)
+        page.locator("#nativeSources").select_option(label="0 · annotated.json")
+        verify_sql(page, sql, "selected annotated prefill")
+        assert page.evaluate("String(nativeOffset())") == "8000"
+        with page.expect_download() as download:
+            page.locator("#saveOriginal").click()
+        assert Path(download.value.path()).read_bytes() == (root / "annotated.json").read_bytes()
+
+
 def verify_device_finding_scope(page):
     hardware = dict(
         device="GPU-a",
@@ -590,6 +637,7 @@ def verify(site):
                 page.goto(root + "viewer.html")
                 verify_full_workspace(page)
                 verify_capture_cycles(page)
+                verify_rank_across_nodes(page)
                 verify_device_finding_scope(page)
                 assert not errors, errors
                 browser.close()

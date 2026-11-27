@@ -35,6 +35,15 @@ def _record(path, title, rank=None, node=None, kind="trace"):
     )
 
 
+def _json_epoch(path):
+    opener = gzip.open if path.suffix.lower() == ".gz" else open
+    with opener(path, "rb") as src:
+        try:
+            return next(ijson.items(src, "baseTimeNanoseconds"), None)
+        except ijson.JSONError:
+            return None
+
+
 def attachments(path, report=None):
     if path.is_file():
         return [_record(path, path.name)]
@@ -70,10 +79,8 @@ def attachments(path, report=None):
             isinstance(clock.get("offset_ns"), int)
             and isinstance(clock.get("uncertainty_ns"), int)
         )
-        if entry.get("auxiliary") and has_clock:
-            opener = gzip.open if f.suffix.lower() == ".gz" else open
-            with opener(f, "rb") as src:
-                base = next(ijson.items(src, "baseTimeNanoseconds"), None)
+        if entry.get("auxiliary") and has_clock and f.name.lower().endswith((".json", ".json.gz")):
+            base = _json_epoch(f)
             if base is not None:
                 item["epoch"] = str(int(base) + clock.get("offset_ns", 0))
         if (
@@ -84,11 +91,16 @@ def attachments(path, report=None):
             item["epoch"] = trace["source_epoch_ns"]
         item["sourcePath"] = entry["file"]
         result.append(item)
+        variants = [(name, "export") for name in entry.get("native_exports", [])]
         if entry.get("native_binary"):
-            binary = (path / entry["native_binary"]).resolve()
-            if not binary.is_relative_to(path.resolve()):
-                raise ValueError("Native binary outside capture directory")
-            variant = _record(binary, f"{rank} · {binary.name}", rank, entry.get("node"), "variant")
+            variants.insert(0, (entry["native_binary"], "variant"))
+        for name, kind in variants:
+            file = (path / name).resolve()
+            if not file.is_relative_to(path.resolve()):
+                raise ValueError("Native export outside capture directory")
+            variant = _record(file, f"{rank} · {file.name}", rank, entry.get("node"), kind)
             variant["sourcePath"] = entry["file"]
+            if kind == "export" and (base := _json_epoch(file)) is not None:
+                variant["rawEpoch"] = str(base)
             result.append(variant)
     return result

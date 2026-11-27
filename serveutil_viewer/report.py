@@ -64,6 +64,7 @@ def render(path=None, destination=None, *, analyze=None):
                     members.append(entry["file"])
                     if entry.get("native_binary"):
                         members.append(entry["native_binary"])
+                    members.extend(entry.get("native_exports", []))
                 for name in dict.fromkeys(members):
                     file = (path / name).resolve()
                     if not file.is_relative_to(path.resolve()):
