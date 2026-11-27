@@ -109,6 +109,29 @@ def verify_full_workspace(page):
                "json_parser_failure=1")
 
 
+def verify_native_open_trace(page):
+    """Open another file from the timeline and verify both sides of the viewer."""
+    frame = page.frame_locator("#nativeFrame iframe")
+    frame.locator(".pf-track__canvas").first.click(position={"x": 8, "y": 5})
+    assert page.evaluate("window.serveutilMeasurements().length > 0")
+    with page.expect_file_chooser() as picker:
+        page.keyboard.press("ControlOrMeta+o")
+    picker.value.set_files({
+        "name": "replacement.pftrace", "mimeType": "application/octet-stream",
+        "buffer": BINARY_TRACE,
+    })
+    page.wait_for_function("""() => document.querySelector('#saveOriginal') &&
+        document.querySelector('#nativeSources')?.selectedOptions[0]?.textContent.includes('replacement')""")
+    verify_sql(
+        page, "select name || ' lasted ' || dur from slice", "Binary slice lasted 3000"
+    )
+    assert page.evaluate("window.serveutilMeasurements().length") == 0
+    with page.expect_download() as saved:
+        page.locator("#saveOriginal").click()
+    assert saved.value.suggested_filename == "replacement.pftrace"
+    assert Path(saved.value.path()).read_bytes() == BINARY_TRACE
+
+
 def verify_capture_cycles(page):
     # Use only the raw folder, with no precomputed report.
     base = 1_760_000_000_000_000_001
@@ -669,6 +692,7 @@ def verify(site):
                 assert page.locator("#examples a").count() == 1
                 page.locator("#examples a").click()
                 verify_unified_workspace(page)
+                verify_native_open_trace(page)
                 page.goto(root + "h20-allreduce.html")
                 page.get_by_role("button", name="Rank 0 · all_reduce", exact=False).first.click()
                 assert "Logical bytes" in page.locator("#details").inner_text()

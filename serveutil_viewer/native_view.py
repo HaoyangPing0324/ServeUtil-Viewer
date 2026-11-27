@@ -31,6 +31,16 @@ def workspace_assets(archive):
     # sidebar and trace import diagnostics are useful in this mode as well.
     changes = (
         (b"new PerfettoUiEmbedder()", b"new DefaultEmbedder()"),
+        # The native Open trace command (also Ctrl/Cmd+O) must replace the
+        # recording in the host too, so its curves and downloads follow suit.
+        (
+            b'name: "Open trace file",\n\t\t\t\tcallback: () => {\n\t\t\t\t\tinput.click();',
+            b'name: "Open trace file",\n\t\t\t\tcallback: () => {\n'
+            b'const frame = window.frameElement;\n'
+            b'const picker = frame?.parentElement?.id === "nativeFrame" && '
+            b'frame.ownerDocument.getElementById("file");\n'
+            b'(picker || input).click();',
+        ),
         (b"disabled: this.embeddedMode,", b"disabled: false,"),
         (b"hidden: this.initialRouteArgs.hideSidebar", b"hidden: this.initialRouteArgs.hideSidebar ?? this.embeddedMode"),
         (b"Object.keys(SIDEBAR_SECTIONS).map", b'["current_trace","convert_trace","settings"].map'),
