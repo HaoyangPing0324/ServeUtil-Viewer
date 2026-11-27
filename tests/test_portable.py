@@ -20,6 +20,21 @@ def payload(html):
 
 
 class PortableReportTests(unittest.TestCase):
+    def test_distinct_node_rank_and_cycle_groups_follow_manifest_order(self):
+        from serveutil_viewer.offline import _capture_groups
+
+        entries = [{"file": str(i), "node": node, "rank": rank} for i, (node, rank) in
+                   enumerate([("A", 0), ("A", 1), ("B", "0"), ("A", 0)])]
+        groups = _capture_groups(entries, {e["file"] for e in entries})
+        self.assertCountEqual(groups, [("0", "1", "2", "3"), ("0", "2", "3"),
+                                       ("0", "3"), ("0", "1", "3")])
+
+        incomplete = [{"file": "pending", "pending": True}, {"file": "missing"},
+                      {"file": "implicit"}, {"file": "explicit", "rank": "2"},
+                      {"file": "another", "rank": "0"}]
+        self.assertEqual(_capture_groups(incomplete, {"pending", "implicit", "explicit", "another"}),
+                         [("implicit", "explicit", "another"), ("implicit", "explicit")])
+
     def test_full_capture_export_reads_the_embedded_files(self):
         from serveutil_viewer.offline import prepare_capture_download
         from serveutil_viewer.originals import _record

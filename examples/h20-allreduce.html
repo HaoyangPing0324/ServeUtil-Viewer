@@ -588,20 +588,26 @@ let originals = JSON.parse(document.getElementById("raw-sources").textContent);
 const preparedDownloads = new WeakMap();
 const captureDownloads = new WeakMap();
 function registerCaptureDownload(sources) {
-  const group = sources.find(source => source.fullCapture)?.fullCapture;
-  if (!Array.isArray(group?.members) || !group.members.length || typeof group.payload !== "string") return;
+  const groups = sources.flatMap(s => [s.fullCapture, ...(Array.isArray(s.captureSubsets) ? s.captureSubsets : [])]).filter(Boolean);
+  if (!groups.length) return;
   const byPath = new Map(sources.filter(s => ["folder", "trace", "auxiliary"].includes(s.kind))
     .map(s => [s.relative_path || s.sourcePath, s]));
-  if (group.members.every(path => byPath.has(path))) {
-    group.members.forEach((path, index) => captureDownloads.set(byPath.get(path), {group, index}));
+  const downloads = new Map();
+  for (const group of groups) {
+    if (Array.isArray(group.members) && group.members.length && typeof group.payload === "string" &&
+        group.members.every(path => byPath.has(path))) {
+      downloads.set(JSON.stringify(group.members), group.payload);
+    }
   }
+  for (const [path, source] of byPath) captureDownloads.set(source, {downloads, path});
 }
 function preparedJson(src) {
   if (!src.members) return src.chromeJson || preparedDownloads.get(src.file);
   const entries = src.members.map(s => captureDownloads.get(s.file || s));
-  const group = entries[0]?.group;
-  if (group && group.members.length === entries.length &&
-      entries.every((entry, i) => entry?.group === group && entry.index === i)) return group.payload;
+  const downloads = entries[0]?.downloads;
+  if (downloads && entries.every(entry => entry?.downloads === downloads)) {
+    return downloads.get(JSON.stringify(entries.map(entry => entry.path)));
+  }
 }
 function timelineFile(win, blob, src) {
   const file = new win.File([blob], src.name);

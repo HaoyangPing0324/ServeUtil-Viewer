@@ -44,14 +44,35 @@ def _decode_payload(payload, stream):
         stream.write(base64.b64decode(payload[i:i + 1024 * 1024]))
 
 
+def _capture_groups(entries, available):
+    """Return distinct multi-file selections exposed by the timeline source picker."""
+    partitions = {}
+    visible = []
+    for i, entry in enumerate(entries):
+        if entry.get("pending") or entry["file"] not in available:
+            continue
+        visible.append(entry["file"])
+        node = entry.get("node")
+        rank = str(entry["rank"] if entry.get("rank") is not None else i)
+        keys = [("rank", rank), ("cycles", node, rank)]
+        if node:
+            keys.append(("node", node))
+        for key in keys:
+            partitions.setdefault(key, []).append(entry["file"])
+    selections = [tuple(visible)]
+    selections.extend(tuple(names) for names in partitions.values())
+    return list(dict.fromkeys(names for names in selections if len(names) > 1))
+
+
 def prepare_capture_download(manifest, sources):
-    """Attach the collector's full Chrome export to its original set of workers."""
-    members = [entry["file"] for entry in manifest["traces"]]
-    if len(members) < 2 or len(set(members)) != len(members):
-        return
+    """Attach exact Chrome exports for the global, node, rank and cycle selections."""
     rows = {s.get("relative_path") or s.get("sourcePath"): s for s in sources
             if s["kind"] in {"folder", "trace", "auxiliary"}}
-    if any(name not in rows or not name.lower().endswith((".json", ".json.gz")) for name in members):
+    entries = [e for e in manifest["traces"] if not e.get("pending") and e["file"] in rows]
+    by_name = {e["file"]: e for e in entries}
+    groups = [g for g in _capture_groups(manifest["traces"], rows)
+              if all(n.lower().endswith((".json", ".json.gz")) for n in g)]
+    if not groups or len(by_name) != len(entries):
         return
     try:
         from serveutil.raw_trace import export_full
@@ -61,10 +82,12 @@ def prepare_capture_download(manifest, sources):
         capture = Path(temp) / "capture"
         capture.mkdir()
         output = Path(temp) / "full.json"
-        try:
-            # Run the existing exporter on the exact attachments saved into the
-            # HTML, even if a live profiler replaces its files during export.
-            for name in members:
+        # Stage each attachment once. Use only the snapshot embedded in the HTML.
+        errors = (ValueError, OSError, EOFError, ijson.JSONError)
+        unavailable = set()
+        logger = logging.getLogger(__name__)
+        for name in dict.fromkeys(n for group in groups for n in group):
+            try:
                 path = Path(name)
                 if path.is_absolute() or ".." in path.parts or path == Path("capture.json"):
                     raise ValueError("expected a trace path relative to the capture")
@@ -72,12 +95,25 @@ def prepare_capture_download(manifest, sources):
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with dest.open("xb") as raw:
                     _write_original(rows[name], raw)
-            (capture / "capture.json").write_text(json.dumps(manifest), encoding="utf-8")
-            export_full(capture, output)
-        except (ValueError, OSError, EOFError, ijson.JSONError) as exc:
-            logging.getLogger(__name__).warning("Could not prepare the full capture JSON: %s", exc)
-            return
-        rows[members[0]]["fullCapture"] = {"members": members, "payload": _compressed_download(output)}
+            except errors as exc:
+                logger.warning("Could not stage %s for Chrome export: %s", name, exc)
+                unavailable.add(name)
+        for members in groups:
+            if not unavailable.isdisjoint(members):
+                continue
+            selected = {**manifest, "traces": [by_name[n] for n in members]}
+            (capture / "capture.json").write_text(json.dumps(selected), encoding="utf-8")
+            try:
+                export_full(capture, output)
+                download = {"members": list(members), "payload": _compressed_download(output)}
+            except errors as exc:
+                logger.warning("Could not export selected workers %s: %s", members, exc)
+                continue
+            first = rows[members[0]]
+            if len(members) == len(entries):
+                first["fullCapture"] = download
+            else:
+                first.setdefault("captureSubsets", []).append(download)
 
 
 def _convert_to_json(converter, source, directory):

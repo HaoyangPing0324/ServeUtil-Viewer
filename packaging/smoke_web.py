@@ -807,12 +807,14 @@ def verify_offline_group_download(browser, directory):
         event = {"ph": "X", "name": name, "ts": 1, "dur": 10, "pid": i + 1, "tid": i + 1}
         events.append(event)
         (directory / name).write_text(json.dumps({"traceEvents": [event]}))
-        manifest["traces"].append({"file": name, "rank": i, "node": "A" if i < 2 else "B"})
+        manifest["traces"].append({"file": name, "rank": i % 2, "node": "A" if i < 2 else "B"})
     (directory / "capture.json").write_text(json.dumps(manifest))
     sources = from_html(render(directory))
     full = json.dumps({"traceEvents": events}).encode()
     first = next(s for s in sources if s["relative_path"] == names[0])
     first["fullCapture"] = {"members": names, "payload": base64.b64encode(gzip.compress(full)).decode()}
+    node_json = json.dumps({"traceEvents": events[:2]}).encode()
+    first["captureSubsets"] = [{"members": names[:2], "payload": base64.b64encode(gzip.compress(node_json)).decode()}]
     document = directory / "merged.html"
     render_data(None, document, raw_sources=sources)
     page = browser.new_page(offline=True)
@@ -823,6 +825,11 @@ def verify_offline_group_download(browser, directory):
             menu.click()
         assert download.value.path().read_bytes() == full
         page.locator("#nativeSources").select_option(label="A · all ranks")
+        menu = conversion_menu(page)
+        with page.expect_download() as download:
+            menu.click()
+        assert download.value.path().read_bytes() == node_json
+        page.locator("#nativeSources").select_option(label="0 · all nodes")
         conversion_menu(page).click()
         page.frame_locator("#nativeFrame iframe").get_by_text("Save original keeps all selected", exact=False).wait_for()
     finally:

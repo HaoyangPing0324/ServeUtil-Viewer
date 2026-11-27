@@ -26,7 +26,7 @@
 
 运行 `serveutil report CAPTURE -o capture.html`，然后用 Chrome 或 Firefox 直接打开生成的 HTML。文件包含原始附件和时间线引擎，引擎约占 18 MiB。断网时也可以展开嵌套轨道、拖选时间区间、按 **F** 放大选区，并在 **SQL** 中查询原始记录。如果浏览器无法启动引擎，仍可点击 **保存原始文件**。早期版本导出的 HTML 可以在网页版或桌面版中导入。
 
-直接打开导出的 HTML，或将其导入网页版、桌面版。选择 **All ranks**，再点 **Convert trace → Convert to .json**，可将全部 worker 下载为一份 Chrome trace。用 `serveutil report` 从采集目录生成 HTML 时，如果各 worker 都记录了 Chrome JSON 并具备合并所需的时间原点，报告会附上 `serveutil export --full` 的结果，保留 worker 身份、时钟修正和各来源的元数据。离线报告中选择单个 Chrome 记录时，下载的是这份记录的原始 JSON，gzip 输入会自动解压。
+直接打开导出的 HTML，或将其导入网页版、桌面版。选择节点、rank、同一 worker 的多个采集周期或 **All ranks**，再点 **Convert trace → Convert to .json**，下载的 Chrome JSON 只包含当前所选组的记录。用 `serveutil report` 从采集目录生成 HTML 时，如果组内的记录都是 Chrome JSON 且具备合并所需的时间原点，每种不同的组合会生成一份完整导出，其中保留各来源的元数据和时钟修正。离线报告中选择单个 Chrome 记录时，下载的是这份记录的原始 JSON，gzip 输入会自动解压。
 
 点击 **保存原始文件** 可下载当前所选 worker 和时钟清单组成的 Perfetto 归档，用 Perfetto 直接打开。当前固定版本的上游 `traceconv` 无法将多机器会话的统计信息转换成 Chrome JSON。对于单份 `.pftrace`、`.perfetto-trace` 或 `.proto` 二进制记录，在生成报告的机器上将 `traceconv` 加入 `PATH`，即可在 HTML 中附上转换结果。[Perfetto 格式转换文档](https://perfetto.dev/docs/quickstart/traceconv)
 
