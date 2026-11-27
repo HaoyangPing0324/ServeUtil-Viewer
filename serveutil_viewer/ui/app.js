@@ -1935,20 +1935,23 @@ $("captureFolder").onchange = async (event) => {
   event.target.value="";
   await openCaptureFiles(picked);
 };
-window.addEventListener("dragover", (e) => {
-  if (!e.dataTransfer.types.includes("Files")) return;
-  e.preventDefault();
-  document.body.classList.add("dragging");
-});
-window.addEventListener("dragleave", (e) => {
-  if (!e.relatedTarget) document.body.classList.remove("dragging");
-});
-window.addEventListener("drop", (e) => {
-  if (!e.dataTransfer.files.length) return;
-  e.preventDefault();
-  document.body.classList.remove("dragging");
-  openFiles([...e.dataTransfer.files]);
-});
+function enableTraceDrop(surface) {
+  surface.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    document.body.classList.add("dragging");
+  });
+  surface.addEventListener("dragleave", (e) => {
+    if (!e.relatedTarget) document.body.classList.remove("dragging");
+  });
+  surface.addEventListener("drop", (e) => {
+    if (!e.dataTransfer.files.length) return;
+    e.preventDefault();
+    document.body.classList.remove("dragging");
+    openFiles([...e.dataTransfer.files]);
+  });
+}
+enableTraceDrop(window);
 new ResizeObserver(draw).observe(canvas.parentElement);
 unpack($("capture-data").textContent)
   .then(async (initial) => {

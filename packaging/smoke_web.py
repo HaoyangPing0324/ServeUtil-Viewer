@@ -74,13 +74,19 @@ def verify_full_workspace(page):
             assert archive.extractfile(entry["path"]).read() == gzip.decompress(
                 original["buffer"]
             )
-    page.locator("#file").set_input_files(
-        {
-            "name": "native.pftrace",
-            "mimeType": "application/octet-stream",
-            "buffer": BINARY_TRACE,
+    # Drop on the open timeline itself to replace a multi-rank capture.
+    assert page.evaluate("""bytes => {
+        const w = document.querySelector('#nativeFrame iframe').contentWindow;
+        const transfer = new w.DataTransfer();
+        transfer.items.add(new w.File([Uint8Array.from(bytes)], 'native.pftrace'));
+        const target = w.document.querySelector('main') || w.document.body;
+        for (const type of ['dragover', 'drop']) {
+          const event = new w.DragEvent(type, {dataTransfer: transfer, bubbles: true, cancelable: true});
+          target.dispatchEvent(event);
+          if (!event.defaultPrevented) return false;
         }
-    )
+        return true;
+    }""", list(BINARY_TRACE))
     page.locator("#nativePanel").wait_for()
     verify_sql(
         page, "select name || ' lasted ' || dur from slice", "Binary slice lasted 3000"

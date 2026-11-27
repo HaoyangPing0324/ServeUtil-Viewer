@@ -210,6 +210,10 @@ async function openNative(preferredRank = true) {
   const frame = document.createElement("iframe");
   frame.title = "ServeUtil trace timeline";
   frame.allow = "fullscreen";
+  // File drops inside the timeline do not bubble to the outer document.
+  frame.addEventListener("load", () => {
+    if (frame.contentDocument) enableTraceDrop(frame.contentDocument);
+  });
   frame.src = base.href + "#!/?mode=embedded&enablePlugins=org.serveutil.Inference";
   document.getElementById("nativeFrame").append(frame);
   nativeFrame = frame;
