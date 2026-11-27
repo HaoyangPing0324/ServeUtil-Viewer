@@ -11,6 +11,34 @@ from .report import render
 from .native_view import viewer_server
 
 
+def _configure_qt_downloads(window):
+    if type(window.native).__module__ != "webview.platforms.qt":
+        return
+    from qtpy import QT_VERSION
+
+    if not QT_VERSION.startswith("6."):
+        return
+    from qtpy.QtCore import QStandardPaths
+    from qtpy.QtWidgets import QFileDialog
+
+    def save(request):
+        directory = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
+        suggested = Path(directory) / Path(request.downloadFileName()).name
+        filename, _ = QFileDialog.getSaveFileName(
+            window.native, window.localization["global.saveFile"], str(suggested)
+        )
+        if filename:
+            destination = Path(filename)
+            request.setDownloadDirectory(str(destination.parent))
+            request.setDownloadFileName(destination.name)
+            request.accept()
+
+    # pywebview 6 uses Qt 5's setPath(). Qt 6 sets the directory and name separately.
+    signal = window.native.webview.page().profile().downloadRequested
+    signal.disconnect(window.native.on_download_requested)
+    signal.connect(save)
+
+
 def _verify(window):
     # The native load event precedes decompression and drawing for large reports.
     deadline = time.monotonic() + 60
@@ -48,11 +76,13 @@ def _desktop(path, verify):
         raise RuntimeError(
             "Install the desktop extra with pip install 'serveutil-viewer[desktop]'"
         ) from exc
+    webview.settings["ALLOW_DOWNLOADS"] = True
     with tempfile.TemporaryDirectory(prefix="serveutil-viewer-") as tmp:
         document = Path(tmp) / "report.html"
         render(path, document)
         with viewer_server(document) as url:
             window = webview.create_window("ServeUtil Viewer", url=url, width=1340, height=860)
+            window.events.before_show += _configure_qt_downloads
             if not verify:
                 webview.start(private_mode=True)
                 return

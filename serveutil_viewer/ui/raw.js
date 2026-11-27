@@ -3,6 +3,8 @@ const nativePanel = document.getElementById("nativePanel");
 const nativeSources = document.getElementById("nativeSources");
 const nativeStatus = document.getElementById("nativeStatus");
 let originals = JSON.parse(document.getElementById("raw-sources").textContent);
+let profilerOutputs = [];
+const outputPicker = document.getElementById("profilerOutputs");
 let nativeFrame,
   nativeOrigin,
   nativeGeneration = 0,
@@ -18,6 +20,24 @@ const layoutObserver = new ResizeObserver(fitTimeline);
 for (const el of document.querySelectorAll("header, .title, .controls")) layoutObserver.observe(el);
 window.addEventListener("resize",fitTimeline);
 function setOriginals(sources) {
+  profilerOutputs = sources.filter(s => s.kind === "artifact");
+  sources = sources.filter(s => s.kind !== "artifact");
+  outputPicker.length = 1;
+  outputPicker.hidden = !profilerOutputs.length;
+  const labels = profilerOutputs.map(item => `Cycle ${item.cycle} · ${item.name}`);
+  const unique = new Set(), repeated = new Set();
+  for (const label of labels) {
+    if (unique.has(label)) repeated.add(label);
+    unique.add(label);
+  }
+  profilerOutputs.forEach((item, i) => {
+    let label = labels[i];
+    if (repeated.has(label)) label += " (" + item.sourcePath + ")";
+    if (item.missing) label += " · missing file";
+    const option = new Option(label, String(i));
+    option.disabled = Boolean(item.missing);
+    outputPicker.add(option);
+  });
   const members = sources.filter(
     (s) => s.kind === "trace" || s.kind === "auxiliary",
   );
@@ -270,15 +290,22 @@ nativeSources.onchange = () => {
   }
   openNative(false);
 };
-document.getElementById("saveOriginal").onclick = async () => {
-  const src = originals[Number(nativeSources.value)];
-  if (!src) return;
+async function downloadOriginal(src) {
   const url = URL.createObjectURL(await originalBlob(src));
   const link = document.createElement("a");
   link.href = url;
   link.download = src.name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+document.getElementById("saveOriginal").onclick = () => {
+  const src = originals[Number(nativeSources.value)];
+  if (src) return downloadOriginal(src);
+};
+outputPicker.onchange = () => {
+  const index = outputPicker.value;
+  outputPicker.value = "";
+  if (index !== "") return downloadOriginal(profilerOutputs[Number(index)]);
 };
 setOriginals(originals);
 

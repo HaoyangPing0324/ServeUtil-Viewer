@@ -65,10 +65,14 @@ def render(path=None, destination=None, *, analyze=None):
                     if entry.get("native_binary"):
                         members.append(entry["native_binary"])
                     members.extend(entry.get("native_exports", []))
+                required = set(members)
+                members.extend(a["file"] for a in manifest.get("profiler_artifacts", []))
                 for name in dict.fromkeys(members):
                     file = (path / name).resolve()
                     if not file.is_relative_to(path.resolve()):
                         raise ValueError("File outside capture directory")
+                    if name not in required and not file.is_file():
+                        continue
                     item = originals._record(file, file.name, kind="folder")
                     item["relative_path"] = name
                     raw_sources.append(item)

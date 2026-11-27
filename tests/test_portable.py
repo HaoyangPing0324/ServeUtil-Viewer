@@ -85,3 +85,26 @@ class PortableReportTests(unittest.TestCase):
             self.assertEqual(gzip.decompress(base64.b64decode(variant["payload"])), alternate)
             self.assertEqual(auxiliary_source["kind"], "auxiliary")
             self.assertEqual(base64.b64decode(auxiliary_source["payload"]), auxiliary)
+
+    def test_profiler_outputs_survive_raw_and_analyzed_html_round_trips(self):
+        from serveutil_viewer.originals import from_html
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "memory.raw.json.gz"
+            source.write_bytes(gzip.compress(b"[[1,2,32,0]]"))
+            (root / "capture.json").write_text(json.dumps({
+                "traces": [], "profiler_artifacts": [
+                    {"cycle": 2, "file": source.name}, {"cycle": 1, "file": "missing.txt"},
+                ],
+            }))
+            html = root / "portable.html"
+            render(root, html)
+            files = from_html(render(html))
+            self.assertEqual([f["relative_path"] for f in files], ["capture.json", source.name])
+            self.assertEqual(base64.b64decode(files[1]["payload"]), source.read_bytes())
+            (root / "report.json").write_text(json.dumps({"traces": [], "schema": "serveutil.report/1"}))
+            render(root, html)
+            saved, missing = from_html(render(html))
+            self.assertEqual((saved["kind"], saved["cycle"]), ("artifact", 2))
+            self.assertEqual(base64.b64decode(saved["payload"]), source.read_bytes())
+            self.assertTrue(missing["missing"])

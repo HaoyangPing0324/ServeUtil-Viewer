@@ -103,4 +103,12 @@ def attachments(path, report=None):
             if kind == "export" and (base := _json_epoch(file)) is not None:
                 variant["rawEpoch"] = str(base)
             result.append(variant)
+    for artifact in m.get("profiler_artifacts", []):
+        file = (path / artifact["file"]).resolve()
+        if not file.is_relative_to(path.resolve()):
+            raise ValueError("Profiler output outside capture directory")
+        item = _record(file, file.name, kind="artifact") if file.is_file() else {
+            "name": file.name, "kind": "artifact", "missing": True,
+        }
+        result.append({**item, "cycle": artifact["cycle"], "sourcePath": artifact["file"]})
     return result

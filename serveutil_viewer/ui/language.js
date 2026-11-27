@@ -1,6 +1,7 @@
 // Translate viewer controls while retaining original trace names, payloads and IDs.
 const languageToggle = document.getElementById("viewerLanguage");
 const uiChinese = {
+  "Download profiler output":"下载 profiler 导出文件",
   "Explore a measured inference capture":"打开实测推理样例", "Report tracks":"报告轨道",
   "Curve scale":"曲线单位", "Recorded units":"原始单位", "Percent of measured reference":"相对实测参考值（%）",
   "Track / event":"轨道 / 事件", "Count":"数量", "Sum in selection":"选区内累计时长", "Mean over covered time":"覆盖时间内均值",
@@ -60,6 +61,7 @@ function uiText(text) {
   if (!viewerChinese) return text;
   if (Object.hasOwn(uiChinese, text)) return uiChinese[text];
   return text.replace(/^Level (\d+)$/, "第 $1 层").replace(/ · Prefill transfer /g, " · Prefill 传输 ").replace(/ · Received → decode /g, " · 接收完成至 Decode ")
+    .replace(/^Cycle (\d+) · /, "采集周期 $1 · ").replace(/ · missing file$/, " · 文件缺失")
     .replace(/ trace\(s\) · /g, " 份 trace · ")
     .replace(/ · capture time/g, " · 采集时间").replace(/ · independent trace origins/g, " · 独立时间原点")
     .replace(/ timeline$/, " 时间线").replace(/^Other intervals \((\d+)\)$/, "其他区间（$1）")

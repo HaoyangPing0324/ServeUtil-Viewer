@@ -165,6 +165,11 @@ def verify_capture_cycles(page):
             "engine": "torch",
             "status": "complete",
             "traces": entries,
+            "profiler_artifacts": [
+                {"cycle": 0, "file": "first/stacks.txt"},
+                {"cycle": 0, "file": "second/stacks.txt"},
+                {"cycle": 1, "file": "missing.txt"},
+            ],
             "nodes": [
                 {"name": "host", "clock": {"offset_ns": 100, "uncertainty_ns": 10}}
             ],
@@ -178,7 +183,22 @@ def verify_capture_cycles(page):
                 "report?.engine === 'torch' && report.traces.length === 3"
             )
 
+        for item in manifest["profiler_artifacts"][:2]:
+            path = root / item["file"]
+            path.parent.mkdir()
+            path.write_text(str(path.parent.name) + " 1234\n")
         open_folder()
+        outputs = page.get_by_role("combobox", name="Download profiler output")
+        assert outputs.is_visible()
+        for item in manifest["profiler_artifacts"][:2]:
+            label = "Cycle 0 · stacks.txt (" + item["file"] + ")"
+            with page.expect_download() as saved:
+                outputs.select_option(label=label)
+            assert saved.value.suggested_filename == "stacks.txt"
+            assert Path(saved.value.path()).read_bytes() == (root / item["file"]).read_bytes()
+            assert outputs.input_value() == ""
+        assert outputs.locator("option").last.is_disabled()
+        assert not any("stacks.txt" in name for name in page.locator("#nativeSources option").all_text_contents())
         assert page.evaluate("report.time_origin_unix_ns") == str(base + 20_100)
         assert page.evaluate("report.traces.map(t => t.rank_origin_us)") == [0, 10, 20]
         assert page.evaluate("report.traces.map(t => t.rank_origin_unix_ns)") == [

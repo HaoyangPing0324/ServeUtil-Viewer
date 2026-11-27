@@ -379,7 +379,7 @@ function load(data) {
   refresh();
   if (!originals.some(s=>s.kind==="trace" || s.kind==="auxiliary")) {
     $("summary").textContent += " · " + uiText("Report tracks only. Open the original trace for the full recording.");
-    setOriginals(reportSources(data));
+    setOriginals([...reportSources(data), ...profilerOutputs]);
   }
   if (!$("rawView").hidden) openNative();
   else $("legacyView").hidden = false;
@@ -1822,6 +1822,12 @@ async function openCaptureFiles(picked) {
     const manifest = JSON.parse(await manifestFile.text()),
       traces = [],
       sources = [];
+    for (const item of manifest.profiler_artifacts || []) {
+      const path = item.file.replaceAll("\\", "/");
+      const file = byPath.get(path);
+      sources.push({kind: "artifact", file, missing: !file, cycle: item.cycle,
+        sourcePath: path, name: path.split("/").pop()});
+    }
     let data = null;
     if (byPath.has("report.json")) {
       data = await unpack(await byPath.get("report.json").text());
