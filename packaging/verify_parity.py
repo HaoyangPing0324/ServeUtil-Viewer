@@ -105,13 +105,36 @@ def digest(stream):
     return result.hexdigest()
 
 
-def check_members(capture, exported):
+def check_outputs(page, capture):
+    manifest = json.loads((capture / "capture.json").read_text(encoding="utf-8"))
+    declared = {item["file"] for item in manifest.get("profiler_artifacts", [])}
+    legacy = {item["file"] for item in manifest["traces"] if item.get("native_output")}
+    verified = set()
+    for index, name in enumerate(page.evaluate("profilerOutputs.map(s => s.sourcePath)")):
+        path = (capture / name).resolve()
+        if name not in declared | legacy or not path.is_relative_to(capture.resolve()):
+            raise ValueError(f"Unexpected profiler output {name}")
+        if not path.is_file() and name in declared:
+            continue
+        with page.expect_download() as download:
+            page.locator("#profilerOutputs").select_option(str(index))
+        with path.open("rb") as source, download.value.path().open("rb") as saved:
+            if digest(source) != digest(saved):
+                raise ValueError(f"Profiler output differs for {name}")
+        verified.add(name)
+    if any((capture / name).is_file() for name in declared - verified):
+        raise ValueError("Missing profiler output")
+    return verified & legacy
+
+
+def check_members(capture, exported, side_files=()):
     entries = json.loads((capture / "capture.json").read_text(encoding="utf-8"))["traces"]
     originals = [(capture / entry["file"]).resolve() for entry in entries]
     if any(not path.is_relative_to(capture.resolve()) for path in originals):
         raise ValueError("Trace outside capture directory")
     originals = [path for entry, path in zip(entries, originals, strict=True)
-                 if not entry.get("pending") and (path.is_file() or not entry.get("export_error"))]
+                 if entry["file"] not in side_files and not entry.get("pending")
+                 and (path.is_file() or not entry.get("export_error"))]
     if len(originals) == 1:
         with originals[0].open("rb") as source, exported.open("rb") as saved:
             if digest(source) != digest(saved):
@@ -146,7 +169,7 @@ def inspect(browser, url, path, stock, exported=None):
                 with page.expect_download(timeout=120000) as download:
                     page.locator("#saveOriginal").click()
                 download.value.save_as(exported)
-                check_members(path, exported)
+                check_members(path, exported, check_outputs(page, path))
         # All tracks are registered. Painting them while hashing the SQL tables
         # competes with the trace engine on headless software renderers.
         frame.add_style_tag(content="body { visibility: hidden !important; }")

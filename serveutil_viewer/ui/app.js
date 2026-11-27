@@ -1691,6 +1691,60 @@ async function jsonClock(file) {
     return undefined;
   }
 }
+// Older observe() manifests registered every native output as a timeline.
+// Read only a header, even for a compressed attachment in a portable report.
+async function observedSideFile(source) {
+  if (!/\.(json|html|txt|stacks|folded)(\.gz)?$/i.test(source.name)) return false;
+  let offset = 0;
+  const stream = source.file ? source.file.stream() : new ReadableStream({
+    pull(controller) {
+      if (offset >= source.payload.length) return controller.close();
+      const part = atob(source.payload.slice(offset, offset + 65536));
+      offset += 65536;
+      controller.enqueue(Uint8Array.from(part, ch => ch.charCodeAt(0)));
+    },
+  });
+  const compressed = !source.file || /\.gz$/i.test(source.name);
+  const reader = (compressed ? stream.pipeThrough(new DecompressionStream("gzip")) : stream).getReader();
+  const prefix = new Uint8Array(4096);
+  let size = 0;
+  try {
+    while (size < prefix.length) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      const bytes = value.subarray(0, prefix.length - size);
+      prefix.set(bytes, size);
+      size += bytes.length;
+    }
+  } catch {
+    return false;
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+  const head = new TextDecoder().decode(prefix.subarray(0, size)).trimStart();
+  if (/\.json(\.gz)?$/i.test(source.name))
+    return /^\{\s*"schema"\s*:\s*"[\w.\-]*chakra|^\[\s*\[\s*-?\d/.test(head);
+  if (/\.html(\.gz)?$/i.test(source.name)) return head.includes("<title>GPU Memory Timeline HTML</title>");
+  return /^[^\r\n]*\.py\(\d+\):[^\r\n]* \d+(?:\r?\n|$)/.test(head);
+}
+function reportMember(data, source) {
+  return data?.traces?.find(t => t.rank === source.rank && t.node == source.node &&
+    (t.source_path ? t.source_path === source.sourcePath : t.file === source.name));
+}
+async function loadEmbeddedReport(data, sources) {
+  const sideFiles = new Set();
+  for (const src of sources) {
+    if (src.kind !== "trace" || !src.payload) continue;
+    const member = reportMember(data, src);
+    if (member?.native_only && await observedSideFile(src)) {
+      src.kind = "artifact";
+      sideFiles.add(member);
+    }
+  }
+  if (sideFiles.size) data.traces = data.traces.filter(t => !sideFiles.has(t));
+  setOriginals(sources);
+  load(data);
+}
 async function portableFile(file) {
   const stream = () =>
     /\.gz$/i.test(file.name)
@@ -1755,8 +1809,7 @@ async function openFiles(files) {
         const data = await importFile(file);
         const embedded = rawSourcesIn(html);
         if (data) {
-          setOriginals(embedded);
-          load(data);
+          await loadEmbeddedReport(data, embedded);
         } else if (embedded.length) await openEmbeddedSources(embedded);
         else throw Error("This HTML file has no report or trace attached.");
       } catch (err) {
@@ -1873,6 +1926,13 @@ async function openCaptureFiles(picked) {
         kind: entry.auxiliary ? "auxiliary" : "trace",
       };
       sources.push(source);
+      const member = reportMember(data, source);
+      if (entry.native_output && !entry.auxiliary && (!data || member?.native_only) &&
+          await observedSideFile(source)) {
+        source.kind = "artifact";
+        if (member) data.traces = data.traces.filter(t => t !== member);
+        continue;
+      }
       const variants = (entry.native_exports || []).map(path => [path, "export"]);
       if (entry.native_binary) variants.unshift([entry.native_binary, "variant"]);
       for (const [path, kind] of variants) {
@@ -1889,14 +1949,7 @@ async function openCaptureFiles(picked) {
         (Number.isSafeInteger(clock?.uncertainty_ns) &&
           Number.isSafeInteger(clock?.offset_ns));
       if (data || entry.auxiliary) {
-        const t = !entry.auxiliary && data?.traces.find(
-          (t) =>
-            t.rank === rank &&
-            (t.source_path
-              ? t.source_path === entry.file
-              : t.file === f.name) &&
-            t.node == entry.node,
-        );
+        const t = !entry.auxiliary && member;
         if (t?.source_epoch_ns && knownClock) source.epoch = t.source_epoch_ns;
         else if (knownClock && /\.json(?:\.gz)?$/i.test(f.name)) {
           const epoch = await jsonClock(f);
@@ -2012,9 +2065,9 @@ enableTraceDrop(window);
 new ResizeObserver(draw).observe(canvas.parentElement);
 unpack($("capture-data").textContent)
   .then(async (initial) => {
-    if (initial) load(initial);
+    if (initial) await loadEmbeddedReport(initial, originals);
     else if (originals.length) await openEmbeddedSources(originals);
-
+    else setOriginals([]);
   })
   .catch((err) => {
     $("importStatus").textContent = "Unable to read capture: " + err.message;

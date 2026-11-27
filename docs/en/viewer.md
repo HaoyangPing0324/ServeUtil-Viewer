@@ -6,7 +6,7 @@ Open **Display** for activity grouping, depth, names and resource curve style. T
 
 ## Find meaningful work
 
-If the capture includes PyTorch stack or memory exports, choose a file under **Download profiler output**. The menu lists the recording cycle for each file. The original exports travel with standalone HTML reports, including the chart embedded in a PyTorch memory HTML export.
+Use **Download profiler output** for execution graphs, call stacks, memory exports and other files saved by the profiler. A cycle number identifies files exported for a specific recording window. Standalone HTML reports include these files. When opening a report from disk, use **Save original** to extract the timeline for analysis in the web or desktop viewer.
 
 The initial tree follows the original process and thread hierarchy. Enable **Group tracks by activity** to group the recorded tracks by category and toggle groups individually. Choose a rank or source to inspect one worker. **Depth** can show the outer two levels, any recorded level or the leaves. **Activity** narrows slice tracks to CPU operators, GPU work, communication or copies. Switch back to **All events** to restore them. The original trace bytes are available through **Save original**. Query the loaded recording through **SQL** or **Data explorer**.
 

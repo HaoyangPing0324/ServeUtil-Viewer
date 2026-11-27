@@ -173,6 +173,7 @@ def verify_capture_cycles(page):
             "profiler_artifacts": [
                 {"cycle": 0, "file": "first/stacks.txt"},
                 {"cycle": 0, "file": "second/stacks.txt"},
+                {"file": "execution.json.gz"},
                 {"cycle": 1, "file": "missing.txt"},
             ],
             "nodes": [
@@ -192,9 +193,14 @@ def verify_capture_cycles(page):
             path = root / item["file"]
             path.parent.mkdir()
             path.write_text(str(path.parent.name) + " 1234\n")
+        graph = gzip.compress(b'{"schema":"1.1.1-chakra.0.0.4","nodes":[]}')
+        (root / "execution.json.gz").write_bytes(graph)
         open_folder()
         outputs = page.get_by_role("combobox", name="Download profiler output")
         assert outputs.is_visible()
+        with page.expect_download() as saved:
+            outputs.select_option(label="execution.json.gz")
+        assert Path(saved.value.path()).read_bytes() == graph
         for item in manifest["profiler_artifacts"][:2]:
             label = "Cycle 0 · stacks.txt (" + item["file"] + ")"
             with page.expect_download() as saved:
@@ -254,6 +260,31 @@ def verify_capture_cycles(page):
         assert not page.evaluate("report.aligned")
         assert page.locator("#clock option[value=utc]").count() == 0
         assert page.locator("#clock option[value=local_utc]").count() == 1
+
+        # Old observe() captures listed an execution graph as another worker.
+        manifest["profiler_artifacts"].remove({"file": "execution.json.gz"})
+        entries.append({"file": "execution.json.gz", "native_output": True, "rank": "0"})
+        recorded["traces"].append({"file": "execution.json.gz", "native_only": True, "rank": "0",
+                                   "events": [], "counters": []})
+        (root / "report.json").write_text(json.dumps(recorded))
+        open_folder()
+        assert "execution.json.gz" in outputs.locator("option").all_text_contents()
+        with TemporaryDirectory() as out:
+            portable_path = Path(out) / "capture.html"
+            render(root, portable_path)
+            original_url = page.url
+            page.goto(portable_path.as_uri())
+            page.wait_for_function("report?.traces.length === 3")
+            with page.expect_download() as saved:
+                outputs.select_option(label="execution.json.gz")
+            assert Path(saved.value.path()).read_bytes() == graph
+            page.locator("#nativeSources").select_option(label="host · all ranks")
+            with page.expect_download() as saved:
+                page.locator("#saveOriginal").click()
+            with tarfile.open(saved.value.path()) as archive:
+                files = json.load(archive.extractfile("perfetto_manifest.json"))["perfetto_manifest"]["files"]
+                assert len(files) == 3
+            page.goto(original_url)
 
 
 def verify_failed_capture(page):

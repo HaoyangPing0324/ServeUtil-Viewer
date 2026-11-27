@@ -5,6 +5,11 @@ const nativeStatus = document.getElementById("nativeStatus");
 let originals = JSON.parse(document.getElementById("raw-sources").textContent);
 let profilerOutputs = [];
 const outputPicker = document.getElementById("profilerOutputs");
+const saveOriginal = document.getElementById("saveOriginal");
+const offlineReport = location.protocol === "file:";
+if (offlineReport) {
+  document.querySelector(".reportActions").prepend(nativeSources.parentElement, saveOriginal);
+}
 let nativeFrame,
   nativeOrigin,
   nativeGeneration = 0,
@@ -24,7 +29,8 @@ function setOriginals(sources) {
   sources = sources.filter(s => s.kind !== "artifact");
   outputPicker.length = 1;
   outputPicker.hidden = !profilerOutputs.length;
-  const labels = profilerOutputs.map(item => `Cycle ${item.cycle} · ${item.name}`);
+  const labels = profilerOutputs.map(item =>
+    item.cycle == null ? item.name : `Cycle ${item.cycle} · ${item.name}`);
   const unique = new Set(), repeated = new Set();
   for (const label of labels) {
     if (unique.has(label)) repeated.add(label);
@@ -107,9 +113,10 @@ function setOriginals(sources) {
     option.textContent = context ? src.title + " (" + context + ")" : src.title;
     nativeSources.append(option);
   }
-  document.getElementById("rawView").hidden = !nativeSources.length || location.protocol === "file:";
+  document.getElementById("rawView").hidden = !nativeSources.length || offlineReport;
   nativeSources.hidden = !nativeSources.length;
-  document.getElementById("saveOriginal").hidden = nativeSources.hidden || members.every(s=>s.derived);
+  saveOriginal.hidden = nativeSources.hidden || members.every(s=>s.derived);
+  if (offlineReport) nativeSources.parentElement.hidden = saveOriginal.hidden || nativeSources.length < 2;
 }
 function fileOriginal(file) {
   return { name: file.name, title: file.name, file, kind: "trace" };
@@ -288,7 +295,7 @@ nativeSources.onchange = () => {
     $("rank").value=["trace","variant","export","cycles","rank","auxiliary"].includes(src.kind) ? src.rank ?? "" : "";
     updateIntervals(); refresh();
   }
-  openNative(false);
+  if (!offlineReport) openNative(false);
 };
 async function downloadOriginal(src) {
   const url = URL.createObjectURL(await originalBlob(src));
@@ -298,7 +305,7 @@ async function downloadOriginal(src) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
-document.getElementById("saveOriginal").onclick = () => {
+saveOriginal.onclick = () => {
   const src = originals[Number(nativeSources.value)];
   if (src) return downloadOriginal(src);
 };
@@ -307,8 +314,6 @@ outputPicker.onchange = () => {
   outputPicker.value = "";
   if (index !== "") return downloadOriginal(profilerOutputs[Number(index)]);
 };
-setOriginals(originals);
-
 // Standard ustar archive understood by upstream Trace Processor. The trace files
 // retain the original uncompressed data. The manifest supplies identity and clocks.
 function tarHeader(name, size) {

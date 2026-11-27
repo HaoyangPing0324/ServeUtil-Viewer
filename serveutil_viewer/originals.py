@@ -122,5 +122,5 @@ def attachments(path, report=None):
         item = _record(file, file.name, kind="artifact") if file.is_file() else {
             "name": file.name, "kind": "artifact", "missing": True,
         }
-        result.append({**item, "cycle": artifact["cycle"], "sourcePath": artifact["file"]})
+        result.append({**item, "cycle": artifact.get("cycle"), "sourcePath": artifact["file"]})
     return result
