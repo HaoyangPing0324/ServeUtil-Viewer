@@ -1948,7 +1948,14 @@ function enableTraceDrop(surface) {
     if (!e.dataTransfer.files.length) return;
     e.preventDefault();
     document.body.classList.remove("dragging");
-    openFiles([...e.dataTransfer.files]);
+    // Replacing the timeline destroys its document. Keep dropped Blobs readable
+    // in the outer window throughout import, including large streamed traces.
+    const files = Array.from(e.dataTransfer.files, file =>
+      file instanceof File ? file : new File([file], file.name, {
+        type: file.type, lastModified: file.lastModified,
+      })
+    );
+    openFiles(files);
   });
 }
 enableTraceDrop(window);
