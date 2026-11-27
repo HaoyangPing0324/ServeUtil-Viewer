@@ -1262,7 +1262,17 @@
       e.gemm = { ...g, [g.rate_unit]: (g.operations ?? g.flops) / (e.dur * 1e6) };
     }
   }
-  self.onmessage = async ({ data: { file, metadataOnly } }) => {
+  function reportOrigin(metrics) {
+    const origins = /* @__PURE__ */ new Set();
+    for (const row of metrics) {
+      if (row?.status !== "ok" || row.interval_ns == null || !Number.isFinite(row.ts)) continue;
+      const relative = Math.round(row.ts * 1e3);
+      if (!/^-?\d+$/.test(String(row.start_ns)) || !Number.isSafeInteger(relative)) return;
+      origins.add(String(BigInt(row.start_ns) - BigInt(relative)));
+    }
+    if (origins.size === 1) return origins.values().next().value;
+  }
+  self.onmessage = async ({ data: { file, metadataOnly, recoverReportOrigin } }) => {
     try {
       let stream = file.stream();
       if (/\.gz$/i.test(file.name)) {
@@ -1272,8 +1282,9 @@
       const events = [], counters = /* @__PURE__ */ new Map(), stack = /* @__PURE__ */ new Map();
       let origin = Infinity, count = 0, epoch, globalRank;
       const tokenizer = new TraceTokenizer();
+      let clockRead = false, recoveredOrigin;
       const parser = new TokenParser({
-        paths: metadataOnly ? ["$.baseTimeNanoseconds"] : [
+        paths: recoverReportOrigin ? ["$.kv_metrics"] : metadataOnly ? ["$.baseTimeNanoseconds"] : [
           "$.traceEvents.*",
           "$.baseTimeNanoseconds",
           "$.distributedInfo.rank"
@@ -1285,8 +1296,16 @@
         if (!parser.isEnded) parser.end();
       };
       parser.onValue = ({ value: e, key: property }) => {
+        if (recoverReportOrigin) {
+          if (property === "kv_metrics" && Array.isArray(e)) {
+            clockRead = true;
+            recoveredOrigin = reportOrigin(e);
+          }
+          return;
+        }
         if (property === "baseTimeNanoseconds") {
-          epoch = String(e);
+          if ((typeof e === "number" || typeof e === "string") && /^-?\d+$/.test(String(e)))
+            epoch = String(e);
           return;
         }
         if (property === "rank") {
@@ -1390,8 +1409,24 @@
         const { done, value } = await reader.read();
         if (done) break;
         tokenizer.write(value);
+        if (clockRead) {
+          reader.cancel().catch(() => {
+          });
+          self.postMessage({ origin: recoveredOrigin });
+          return;
+        }
+        if (metadataOnly && epoch !== void 0) {
+          reader.cancel().catch(() => {
+          });
+          self.postMessage({ traces: [{ raw_epoch: epoch }] });
+          return;
+        }
       }
       if (!tokenizer.isEnded) tokenizer.end();
+      if (recoverReportOrigin) {
+        self.postMessage({ origin: recoveredOrigin });
+        return;
+      }
       if (!count && !metadataOnly)
         throw Error("No trace events found in this file.");
       linkWork(events);

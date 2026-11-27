@@ -149,7 +149,19 @@ function linkWork(events) {
 }
 
 // Parse in a worker so a long Kineto capture does not block pan and zoom.
-self.onmessage = async ({ data: { file, metadataOnly } }) => {
+function reportOrigin(metrics) {
+  // The collector stores ts = (start_ns - capture_origin_ns) / 1000.
+  const origins = new Set();
+  for (const row of metrics) {
+    if (row?.status !== "ok" || row.interval_ns == null || !Number.isFinite(row.ts)) continue;
+    const relative = Math.round(row.ts * 1000);
+    if (!/^-?\d+$/.test(String(row.start_ns)) || !Number.isSafeInteger(relative)) return;
+    origins.add(String(BigInt(row.start_ns) - BigInt(relative)));
+  }
+  if (origins.size === 1) return origins.values().next().value;
+}
+
+self.onmessage = async ({ data: { file, metadataOnly, recoverReportOrigin } }) => {
   try {
     let stream = file.stream();
     if (/\.gz$/i.test(file.name)) {
@@ -164,8 +176,9 @@ self.onmessage = async ({ data: { file, metadataOnly } }) => {
       epoch,
       globalRank;
     const tokenizer = new TraceTokenizer();
+    let clockRead = false, recoveredOrigin;
     const parser = new TokenParser({
-      paths: metadataOnly
+      paths: recoverReportOrigin ? ["$.kv_metrics"] : metadataOnly
         ? ["$.baseTimeNanoseconds"]
         : [
             "$.traceEvents.*",
@@ -179,8 +192,16 @@ self.onmessage = async ({ data: { file, metadataOnly } }) => {
       if (!parser.isEnded) parser.end();
     };
     parser.onValue = ({ value: e, key: property }) => {
+      if (recoverReportOrigin) {
+        if (property === "kv_metrics" && Array.isArray(e)) {
+          clockRead = true;
+          recoveredOrigin = reportOrigin(e);
+        }
+        return;
+      }
       if (property === "baseTimeNanoseconds") {
-        epoch = String(e);
+        if ((typeof e === "number" || typeof e === "string") && /^-?\d+$/.test(String(e)))
+          epoch = String(e);
         return;
       }
       if (property === "rank") {
@@ -301,8 +322,22 @@ self.onmessage = async ({ data: { file, metadataOnly } }) => {
       const { done, value } = await reader.read();
       if (done) break;
       tokenizer.write(value);
+      if (clockRead) {
+        reader.cancel().catch(() => {});
+        self.postMessage({ origin: recoveredOrigin });
+        return;
+      }
+      if (metadataOnly && epoch !== undefined) {
+        reader.cancel().catch(() => {});
+        self.postMessage({ traces: [{ raw_epoch: epoch }] });
+        return;
+      }
     }
     if (!tokenizer.isEnded) tokenizer.end();
+    if (recoverReportOrigin) {
+      self.postMessage({ origin: recoveredOrigin });
+      return;
+    }
     if (!count && !metadataOnly)
       throw Error("No trace events found in this file.");
     linkWork(events);

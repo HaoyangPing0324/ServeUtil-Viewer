@@ -452,8 +452,8 @@ function sourceOffsetNs(source) {
     return;
   }
   if (Number.isFinite(t.raw_begin)) return microsecondsToNs(t.raw_begin) - origin;
-  if (t.source_epoch_ns != null && report.time_origin_unix_ns != null && report.aligned)
-    return BigInt(report.time_origin_unix_ns) - BigInt(t.source_epoch_ns);
+  if (source.epoch != null && report.time_origin_unix_ns != null && report.aligned)
+    return BigInt(report.time_origin_unix_ns) - BigInt(source.epoch);
 }
 function nativeOffset() {
   const src=originals[Number(nativeSources.value)];

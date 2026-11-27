@@ -39,8 +39,10 @@ def _json_epoch(path):
     opener = gzip.open if path.suffix.lower() == ".gz" else open
     with opener(path, "rb") as src:
         try:
-            return next(ijson.items(src, "baseTimeNanoseconds"), None)
-        except ijson.JSONError:
+            value = next(ijson.items(src, "baseTimeNanoseconds"), None)
+            if isinstance(value, (int, str)) and re.fullmatch(r"-?\d+", str(value)):
+                return int(value)
+        except (ijson.JSONError, EOFError, gzip.BadGzipFile):
             return None
 
 
@@ -79,16 +81,15 @@ def attachments(path, report=None):
             isinstance(clock.get("offset_ns"), int)
             and isinstance(clock.get("uncertainty_ns"), int)
         )
-        if entry.get("auxiliary") and has_clock and f.name.lower().endswith((".json", ".json.gz")):
-            base = _json_epoch(f)
-            if base is not None:
-                item["epoch"] = str(int(base) + clock.get("offset_ns", 0))
-        if (
-            not entry.get("auxiliary")
-            and has_clock
-            and trace.get("source_epoch_ns") is not None
-        ):
-            item["epoch"] = trace["source_epoch_ns"]
+        if has_clock:
+            if trace.get("source_epoch_ns") is not None and not entry.get("auxiliary"):
+                item["epoch"] = trace["source_epoch_ns"]
+            elif f.name.lower().endswith((".json", ".json.gz")):
+                # Older reports lack the epoch, but the original Kineto file and
+                # capture manifest still record its base and host correction.
+                base = _json_epoch(f)
+                if base is not None:
+                    item["epoch"] = str(int(base) + clock.get("offset_ns", 0))
         item["sourcePath"] = entry["file"]
         result.append(item)
         variants = [(name, "export") for name in entry.get("native_exports", [])]

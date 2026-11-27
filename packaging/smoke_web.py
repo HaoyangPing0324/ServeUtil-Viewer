@@ -112,6 +112,11 @@ def verify_full_workspace(page):
 def verify_native_open_trace(page):
     """Open another file from the timeline and verify both sides of the viewer."""
     frame = page.frame_locator("#nativeFrame iframe")
+    page.locator("#saveOriginal").focus()
+    with page.expect_file_chooser() as toolbar_picker:
+        page.keyboard.press("ControlOrMeta+o")
+    assert toolbar_picker.value.element.get_attribute("id") == "file"
+    toolbar_picker.value.set_files([])
     frame.locator(".pf-track__canvas").first.click(position={"x": 8, "y": 5})
     assert page.evaluate("window.serveutilMeasurements().length > 0")
     with page.expect_file_chooser() as picker:
@@ -304,6 +309,37 @@ def verify_rank_across_nodes(page):
         with page.expect_download() as download:
             page.locator("#saveOriginal").click()
         assert Path(download.value.path()).read_bytes() == (root / "annotated.json").read_bytes()
+
+        # Older reports already contain the analysis but omit per-file clock bases.
+        legacy = page.evaluate("JSON.parse(JSON.stringify(report))")
+        origin = int(legacy.pop("time_origin_unix_ns"))
+        legacy["kv_metrics"] = [
+            {"status": "ok", "interval_ns": 10, "start_ns": origin + delta, "ts": delta / 1000}
+            for delta in (-1023, 5799)
+        ]
+        for trace in legacy["traces"]:
+            for key in ("source_epoch_ns", "raw_epoch", "raw_begin"):
+                trace.pop(key, None)
+        (root / "report.json").write_text(json.dumps(legacy))
+        distance = """SELECT 'worker separation ' || (
+          max(CASE WHEN name='worker-decode-0' THEN ts END) -
+          max(CASE WHEN name='worker-prefill-0' THEN ts END)) FROM slice"""
+        for portable in (False, True):
+            page.goto(page.url)
+            if portable:
+                page.locator("#file").set_input_files({
+                    "name": "legacy.html", "mimeType": "text/html", "buffer": render(root).encode(),
+                })
+            else:
+                page.locator("#captureFolder").set_input_files(root)
+            verify_sql(page, distance, "worker separation 3000")
+            assert page.evaluate("report.time_origin_unix_ns") == str(origin)
+            page.locator("#nativeSources").select_option(label="0 · decode-0.json")
+            verify_sql(page, sql, "selected worker-decode-0")
+            assert page.evaluate("String(nativeOffset())") == "7000"
+        legacy["kv_metrics"][1]["start_ns"] += 1
+        assert page.evaluate("async raw => (await unpack(raw)).time_origin_unix_ns ?? null",
+                             json.dumps(legacy)) is None
 
 
 def verify_device_finding_scope(page):

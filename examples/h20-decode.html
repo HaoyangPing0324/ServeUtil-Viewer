@@ -1027,8 +1027,8 @@ function sourceOffsetNs(source) {
     return;
   }
   if (Number.isFinite(t.raw_begin)) return microsecondsToNs(t.raw_begin) - origin;
-  if (t.source_epoch_ns != null && report.time_origin_unix_ns != null && report.aligned)
-    return BigInt(report.time_origin_unix_ns) - BigInt(t.source_epoch_ns);
+  if (source.epoch != null && report.time_origin_unix_ns != null && report.aligned)
+    return BigInt(report.time_origin_unix_ns) - BigInt(source.epoch);
 }
 function nativeOffset() {
   const src=originals[Number(nativeSources.value)];
@@ -2379,7 +2379,17 @@ SOFTWARE.
       e.gemm = { ...g, [g.rate_unit]: (g.operations ?? g.flops) / (e.dur * 1e6) };
     }
   }
-  self.onmessage = async ({ data: { file, metadataOnly } }) => {
+  function reportOrigin(metrics) {
+    const origins = /* @__PURE__ */ new Set();
+    for (const row of metrics) {
+      if (row?.status !== "ok" || row.interval_ns == null || !Number.isFinite(row.ts)) continue;
+      const relative = Math.round(row.ts * 1e3);
+      if (!/^-?\d+$/.test(String(row.start_ns)) || !Number.isSafeInteger(relative)) return;
+      origins.add(String(BigInt(row.start_ns) - BigInt(relative)));
+    }
+    if (origins.size === 1) return origins.values().next().value;
+  }
+  self.onmessage = async ({ data: { file, metadataOnly, recoverReportOrigin } }) => {
     try {
       let stream = file.stream();
       if (/\.gz$/i.test(file.name)) {
@@ -2389,8 +2399,9 @@ SOFTWARE.
       const events = [], counters = /* @__PURE__ */ new Map(), stack = /* @__PURE__ */ new Map();
       let origin = Infinity, count = 0, epoch, globalRank;
       const tokenizer = new TraceTokenizer();
+      let clockRead = false, recoveredOrigin;
       const parser = new TokenParser({
-        paths: metadataOnly ? ["$.baseTimeNanoseconds"] : [
+        paths: recoverReportOrigin ? ["$.kv_metrics"] : metadataOnly ? ["$.baseTimeNanoseconds"] : [
           "$.traceEvents.*",
           "$.baseTimeNanoseconds",
           "$.distributedInfo.rank"
@@ -2402,8 +2413,16 @@ SOFTWARE.
         if (!parser.isEnded) parser.end();
       };
       parser.onValue = ({ value: e, key: property }) => {
+        if (recoverReportOrigin) {
+          if (property === "kv_metrics" && Array.isArray(e)) {
+            clockRead = true;
+            recoveredOrigin = reportOrigin(e);
+          }
+          return;
+        }
         if (property === "baseTimeNanoseconds") {
-          epoch = String(e);
+          if ((typeof e === "number" || typeof e === "string") && /^-?\d+$/.test(String(e)))
+            epoch = String(e);
           return;
         }
         if (property === "rank") {
@@ -2507,8 +2526,24 @@ SOFTWARE.
         const { done, value } = await reader.read();
         if (done) break;
         tokenizer.write(value);
+        if (clockRead) {
+          reader.cancel().catch(() => {
+          });
+          self.postMessage({ origin: recoveredOrigin });
+          return;
+        }
+        if (metadataOnly && epoch !== void 0) {
+          reader.cancel().catch(() => {
+          });
+          self.postMessage({ traces: [{ raw_epoch: epoch }] });
+          return;
+        }
       }
       if (!tokenizer.isEnded) tokenizer.end();
+      if (recoverReportOrigin) {
+        self.postMessage({ origin: recoveredOrigin });
+        return;
+      }
       if (!count && !metadataOnly)
         throw Error("No trace events found in this file.");
       linkWork(events);
@@ -4180,14 +4215,21 @@ $("png").onclick = () => {
   });
 };
 async function unpack(raw) {
-  const data = JSON.parse(raw);
-  if (data?.encoding !== "gzip+base64") return data;
-  const binary = atob(data.payload);
-  const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
-  const stream = new Blob([bytes])
-    .stream()
-    .pipeThrough(new DecompressionStream("gzip"));
-  return JSON.parse(await new Response(stream).text());
+  let data = JSON.parse(raw);
+  if (data?.encoding === "gzip+base64") {
+    const binary = atob(data.payload);
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    raw = await new Response(stream).text();
+    data = JSON.parse(raw);
+  }
+  if (data?.aligned && data.time_origin_unix_ns == null &&
+      data.kv_metrics?.some(row => row?.status === "ok" && Number.isFinite(row.ts))) {
+    // Read original integer tokens: JSON.parse rounds Unix nanoseconds.
+    const clock = await readInWorker(new File([raw], "report.json"), {recoverReportOrigin: true});
+    if (clock.origin != null) data.time_origin_unix_ns = clock.origin;
+  }
+  return data;
 }
 async function importFile(file, metadataOnly = false) {
   if (/\.html$/i.test(file.name)) {
@@ -4200,6 +4242,9 @@ async function importFile(file, metadataOnly = false) {
       throw Error("This HTML file does not contain a ServeUtil capture.");
     return unpack(content[1]);
   }
+  return readInWorker(file, {metadataOnly});
+}
+async function readInWorker(file, options) {
   const url = URL.createObjectURL(
     new Blob([$("import-worker").textContent], { type: "text/javascript" }),
   );
@@ -4209,7 +4254,7 @@ async function importFile(file, metadataOnly = false) {
       worker.onmessage = ({ data }) =>
         data.error ? reject(Error(data.error)) : resolve(data);
       worker.onerror = (e) => reject(Error(e.message));
-      worker.postMessage({ file, metadataOnly });
+      worker.postMessage({ file, ...options });
     });
   } finally {
     worker.terminate();
@@ -4416,17 +4461,8 @@ async function openCaptureFiles(picked) {
         sameHost ||
         (Number.isSafeInteger(clock?.uncertainty_ns) &&
           Number.isSafeInteger(clock?.offset_ns));
-      if (entry.auxiliary) {
-        // The clock hint is optional. Native auxiliary inputs can be protobuf,
-        // ftrace, or another format handled directly by Trace Processor.
-        if (knownClock && /\.json(?:\.gz)?$/i.test(f.name)) {
-          const epoch = await jsonClock(f);
-          if (epoch != null) source.epoch = String(BigInt(epoch) + BigInt(clock?.offset_ns ?? 0));
-        }
-        continue;
-      }
-      if (data) {
-        const t = data.traces.find(
+      if (data || entry.auxiliary) {
+        const t = !entry.auxiliary && data?.traces.find(
           (t) =>
             t.rank === rank &&
             (t.source_path
@@ -4435,6 +4471,10 @@ async function openCaptureFiles(picked) {
             t.node == entry.node,
         );
         if (t?.source_epoch_ns && knownClock) source.epoch = t.source_epoch_ns;
+        else if (knownClock && /\.json(?:\.gz)?$/i.test(f.name)) {
+          const epoch = await jsonClock(f);
+          if (epoch != null) source.epoch = String(BigInt(epoch) + BigInt(clock?.offset_ns ?? 0));
+        }
       } else {
         let worker;
         if (!entry.native_output || /\.json(?:\.gz)?$/i.test(f.name)) {
@@ -4792,6 +4832,12 @@ $("keyHelp").onclick = () => $("shortcutDialog").showModal();
 $("closeHelp").onclick = () => $("shortcutDialog").close();
 $("closeDetails").onclick = () => { hideInspector(); canvas.focus({preventScroll:true}); };
 document.addEventListener("keydown", e => {
+  if (e.key.toLowerCase() === "o" && e.ctrlKey !== e.metaKey && !e.altKey && !e.shiftKey &&
+      !e.isComposing && !e.defaultPrevented) {
+    e.preventDefault();
+    $("file").click();
+    return;
+  }
   if (!nativePanel.hidden && e.code === "KeyF" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey &&
       !e.isComposing && !document.querySelector("dialog[open]") &&
       !e.target.closest?.("input, select, textarea, [contenteditable=true]")) {

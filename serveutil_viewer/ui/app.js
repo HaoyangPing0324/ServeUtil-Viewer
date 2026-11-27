@@ -1633,14 +1633,21 @@ $("png").onclick = () => {
   });
 };
 async function unpack(raw) {
-  const data = JSON.parse(raw);
-  if (data?.encoding !== "gzip+base64") return data;
-  const binary = atob(data.payload);
-  const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
-  const stream = new Blob([bytes])
-    .stream()
-    .pipeThrough(new DecompressionStream("gzip"));
-  return JSON.parse(await new Response(stream).text());
+  let data = JSON.parse(raw);
+  if (data?.encoding === "gzip+base64") {
+    const binary = atob(data.payload);
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    raw = await new Response(stream).text();
+    data = JSON.parse(raw);
+  }
+  if (data?.aligned && data.time_origin_unix_ns == null &&
+      data.kv_metrics?.some(row => row?.status === "ok" && Number.isFinite(row.ts))) {
+    // Read original integer tokens: JSON.parse rounds Unix nanoseconds.
+    const clock = await readInWorker(new File([raw], "report.json"), {recoverReportOrigin: true});
+    if (clock.origin != null) data.time_origin_unix_ns = clock.origin;
+  }
+  return data;
 }
 async function importFile(file, metadataOnly = false) {
   if (/\.html$/i.test(file.name)) {
@@ -1653,6 +1660,9 @@ async function importFile(file, metadataOnly = false) {
       throw Error("This HTML file does not contain a ServeUtil capture.");
     return unpack(content[1]);
   }
+  return readInWorker(file, {metadataOnly});
+}
+async function readInWorker(file, options) {
   const url = URL.createObjectURL(
     new Blob([$("import-worker").textContent], { type: "text/javascript" }),
   );
@@ -1662,7 +1672,7 @@ async function importFile(file, metadataOnly = false) {
       worker.onmessage = ({ data }) =>
         data.error ? reject(Error(data.error)) : resolve(data);
       worker.onerror = (e) => reject(Error(e.message));
-      worker.postMessage({ file, metadataOnly });
+      worker.postMessage({ file, ...options });
     });
   } finally {
     worker.terminate();
@@ -1869,17 +1879,8 @@ async function openCaptureFiles(picked) {
         sameHost ||
         (Number.isSafeInteger(clock?.uncertainty_ns) &&
           Number.isSafeInteger(clock?.offset_ns));
-      if (entry.auxiliary) {
-        // The clock hint is optional. Native auxiliary inputs can be protobuf,
-        // ftrace, or another format handled directly by Trace Processor.
-        if (knownClock && /\.json(?:\.gz)?$/i.test(f.name)) {
-          const epoch = await jsonClock(f);
-          if (epoch != null) source.epoch = String(BigInt(epoch) + BigInt(clock?.offset_ns ?? 0));
-        }
-        continue;
-      }
-      if (data) {
-        const t = data.traces.find(
+      if (data || entry.auxiliary) {
+        const t = !entry.auxiliary && data?.traces.find(
           (t) =>
             t.rank === rank &&
             (t.source_path
@@ -1888,6 +1889,10 @@ async function openCaptureFiles(picked) {
             t.node == entry.node,
         );
         if (t?.source_epoch_ns && knownClock) source.epoch = t.source_epoch_ns;
+        else if (knownClock && /\.json(?:\.gz)?$/i.test(f.name)) {
+          const epoch = await jsonClock(f);
+          if (epoch != null) source.epoch = String(BigInt(epoch) + BigInt(clock?.offset_ns ?? 0));
+        }
       } else {
         let worker;
         if (!entry.native_output || /\.json(?:\.gz)?$/i.test(f.name)) {
