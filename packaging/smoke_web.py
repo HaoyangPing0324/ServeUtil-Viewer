@@ -256,6 +256,38 @@ def verify_capture_cycles(page):
         assert page.locator("#clock option[value=local_utc]").count() == 1
 
 
+def verify_failed_capture(page):
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "complete.pftrace").write_bytes(BINARY_TRACE)
+        (root / "writing.pftrace").write_bytes(b"partial")
+        manifest = {"engine": "torch", "status": "failed", "error": "callback stopped the run",
+                    "traces": [
+                        {"file": "failed.json", "export_error": "writer stopped"},
+                        {"file": "complete.pftrace", "native_output": True},
+                        {"file": "writing.pftrace", "pending": True},
+                    ]}
+        (root / "capture.json").write_text(json.dumps(manifest))
+        for mode in ("folder", "portable folder", "portable report"):
+            page.goto(page.url)
+            if mode == "folder":
+                page.locator("#captureFolder").set_input_files(root)
+            else:
+                page.locator("#file").set_input_files({
+                    "name": "interrupted.html", "mimeType": "text/html", "buffer": render(root).encode(),
+                })
+            verify_sql(page, "select name || ' lasted ' || dur from slice", "Binary slice lasted 3000")
+            assert page.locator("#nativeSources option").count() == 1
+            page.locator("#captureIssue").click()
+            for reason in ("callback stopped the run", "writer stopped", "Native export is pending"):
+                assert reason in page.locator("#details").inner_text()
+            with page.expect_download() as saved:
+                page.locator("#saveOriginal").click()
+            assert Path(saved.value.path()).read_bytes() == BINARY_TRACE
+            if mode == "portable folder":
+                (root / "report.json").write_text(page.evaluate("JSON.stringify(report)"))
+
+
 def verify_rank_across_nodes(page):
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -755,6 +787,7 @@ def verify(site):
                 page.goto(root + "viewer.html")
                 verify_full_workspace(page)
                 verify_capture_cycles(page)
+                verify_failed_capture(page)
                 verify_rank_across_nodes(page)
                 verify_device_finding_scope(page)
                 assert not errors, errors

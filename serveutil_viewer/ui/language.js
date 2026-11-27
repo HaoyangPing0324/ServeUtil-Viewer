@@ -1,6 +1,7 @@
 // Translate viewer controls while retaining original trace names, payloads and IDs.
 const languageToggle = document.getElementById("viewerLanguage");
 const uiChinese = {
+  "Unavailable trace":"未取得的 trace", "Native export is pending":"原生 trace 尚未导出完成",
   "Download profiler output":"下载 profiler 导出文件",
   "Explore a measured inference capture":"打开实测推理样例", "Report tracks":"报告轨道",
   "Curve scale":"曲线单位", "Recorded units":"原始单位", "Percent of measured reference":"相对实测参考值（%）",

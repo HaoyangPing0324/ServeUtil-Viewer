@@ -237,6 +237,10 @@ function showCaptureIssue(traces) {
   if (report?.status === "failed")
     add("Incomplete capture", report.error || "Recording stopped early.");
   for (const error of report?.collection_errors || []) add("Collection error", error);
+  for (const src of originals) {
+    if (src.kind === "unavailable" && src.reason)
+      add("Unavailable trace", src.sourcePath + " · " + uiText(src.reason));
+  }
   for (const warning of report?.export_warnings || [])
     add("Trace export failed", warning.file + " · " + warning.error);
   add("Calibration failed", report?.calibration_error);
@@ -1853,6 +1857,11 @@ async function openCaptureFiles(picked) {
       new Set(manifest.traces.map((entry) => entry.node)).size <= 1;
     for (const [i, entry] of manifest.traces.entries()) {
       const f = byPath.get(entry.file.replaceAll("\\", "/"));
+      if (entry.pending || (!f && entry.export_error)) {
+        sources.push({kind: "unavailable", sourcePath: entry.file,
+          reason: entry.pending ? "Native export is pending" : entry.export_error});
+        continue;
+      }
       if (!f) throw Error("Missing capture file: " + entry.file);
       const rank = String(entry.rank ?? i);
       const source = {
@@ -1950,6 +1959,10 @@ async function openCaptureFiles(picked) {
         traces,
         aligned,
         status: manifest.status,
+        error: manifest.error,
+        collection_errors: manifest.collection_errors,
+        calibration_error: manifest.calibration_error,
+        export_warnings: manifest.export_warnings,
         time_origin_unix_ns: zero?.toString(),
         telemetry: {
           analysis:

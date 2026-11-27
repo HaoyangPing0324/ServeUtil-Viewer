@@ -46,6 +46,13 @@ def _json_epoch(path):
             return None
 
 
+def unavailable_export(file, entry):
+    if entry.get("pending"):
+        return "Native export is pending"
+    if not file.is_file():
+        return entry.get("export_error")
+
+
 def attachments(path, report=None):
     if path.is_file():
         return [_record(path, path.name)]
@@ -64,6 +71,10 @@ def attachments(path, report=None):
         f = (path / entry["file"]).resolve()
         if not f.is_relative_to(path.resolve()):
             raise ValueError("Trace outside capture directory")
+        reason = unavailable_export(f, entry)
+        if reason:
+            result.append({"kind": "unavailable", "name": f.name, "sourcePath": entry["file"], "reason": reason})
+            continue
         rank = str(entry["rank"] if entry.get("rank") is not None else i)
         item = _record(
             f,

@@ -61,6 +61,11 @@ def render(path=None, destination=None, *, analyze=None):
                 manifest = json.loads((path / "capture.json").read_text(encoding="utf-8"))
                 members = ["capture.json"]
                 for entry in manifest["traces"]:
+                    primary = (path / entry["file"]).resolve()
+                    if not primary.is_relative_to(path.resolve()):
+                        raise ValueError("File outside capture directory")
+                    if originals.unavailable_export(primary, entry):
+                        continue
                     members.append(entry["file"])
                     if entry.get("native_binary"):
                         members.append(entry["native_binary"])

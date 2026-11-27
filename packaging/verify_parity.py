@@ -110,6 +110,8 @@ def check_members(capture, exported):
     originals = [(capture / entry["file"]).resolve() for entry in entries]
     if any(not path.is_relative_to(capture.resolve()) for path in originals):
         raise ValueError("Trace outside capture directory")
+    originals = [path for entry, path in zip(entries, originals, strict=True)
+                 if not entry.get("pending") and (path.is_file() or not entry.get("export_error"))]
     if len(originals) == 1:
         with originals[0].open("rb") as source, exported.open("rb") as saved:
             if digest(source) != digest(saved):
