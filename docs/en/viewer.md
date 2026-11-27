@@ -1,0 +1,35 @@
+# Explore an inference capture
+
+Run `serveutil view CAPTURE`, open a capture folder in the web viewer, or open it in the desktop application. **ServeUtil Viewer** puts the recorded processes, CPU threads, GPU streams, communication and resource measurements on one timeline. All recorded slice levels and original names are selected initially. The viewer runs the pinned Perfetto UI. Its timeline, keyboard commands, flow arrows and selection tables are native. A ServeUtil plugin adds inference filters and hardware measurements to the same timeline.
+
+Open **Display** for activity grouping, depth, names and resource curve style. The default lines span each measurement window and leave gaps where no data was collected. Select **Perfetto counter area** for the upstream counter display.
+
+## Find meaningful work
+
+The initial tree follows the original process and thread hierarchy. Enable **Group tracks by activity** to group the recorded tracks by category and toggle groups individually. Choose a rank or source to inspect one worker. **Depth** can show the outer two levels, any recorded level or the leaves. **Activity** narrows slice tracks to CPU operators, GPU work, communication or copies. Switch back to **All events** to restore them. The original trace bytes are available through **Save original**. Query the loaded recording through **SQL** or **Data explorer**.
+
+## Select an interval
+
+Drag across time and tracks. The handles snap to nearby slice boundaries. Hold **Alt** to place a free boundary. Click a slice to inspect its arguments and follow its incoming or outgoing flows. The lower panel shows the selection and applicable aggregate tables. Drag its top edge to change the height. Use **W/S** to zoom, **A/D** to pan and **F** to frame a selection. Use **Interval** to jump to a recorded serving step.
+
+## Read resource curves
+
+Expand **Resource measurements** for available HBM, NVLink, PCIe and network bandwidth, GPU pipeline activity and shape-derived GEMM rates. Each rate has its own time scale: GEMM throughput covers the duration of its matched GPU kernel; hardware samples cover their collection interval. **Measurement windows** records the actual coverage, source, native units and available baseline. **Calibrated utilization** divides the observed rate by its measured reference. A bare PyTorch trace can show only metrics present in the trace or supported by recorded shapes.
+
+For multi-rank captures, **Communication paths** associates matching endpoints and can focus a collective or a PD transfer. Cross-host timing requires calibrated clocks. Captures with independent clocks retain worker-local timing.
+
+A report without original attachments can display only the tracks it contains. The full component requires HTTP(S), including the private loopback server used by `serveutil view` and the desktop application. Double-clicking a standalone HTML report opens its offline summary.
+
+## Export for another tool
+
+```bash
+serveutil export CAPTURE -o overview.json
+serveutil export --full CAPTURE -o full.json
+serveutil export --full rank0.json rank1.json.gz --clocks clocks.json -o full.json
+```
+
+The default produces inference overview tracks. Full Chrome JSON export preserves original events, metadata, counters, flows, samples and stack frames with distinct IDs per source. Prefer the native TAR workspace for full multi-machine clock and identity semantics.
+
+## Track and event validation
+
+The Qwen3-0.6B H20 capture contains 190,250 Chrome trace records. The same recording was opened in the pinned Perfetto UI and in ServeUtil Viewer. Queries in the two browsers returned matching hashes for 135,972 slices (including timestamps, original IDs, parents and depths), 2,279,945 argument records and 26,609 flows. All 12 original track entries retained their names, identifiers and ancestor paths in the default layout. ServeUtil added 74 resource and analysis track entries. The public example uses anonymized metadata and event arguments.

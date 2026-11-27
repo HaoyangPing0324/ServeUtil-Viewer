@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "serveutil-viewer"
+version = "0.1.1"
+description = "Explore ServeUtil inference traces, resource curves and cross-node communication"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+dependencies = ["ijson>=3.2,<4"]
+
+[project.optional-dependencies]
+desktop = ["pywebview>=6,<7", "pywebview[qt]>=6,<7; sys_platform == 'linux'"]
+
+[project.gui-scripts]
+serveutil-viewer = "serveutil_viewer.desktop:main"
+
+[tool.setuptools]
+packages = ["serveutil_viewer"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+serveutil_viewer = ["ui/*", "vendor/*"]
+
+[project.urls]
+Source = "https://github.com/HaoyangPing0324/ServeUtil-Viewer"
+Viewer = "https://haoyangping0324.github.io/ServeUtil-Viewer/viewer.html"
